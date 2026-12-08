@@ -3,6 +3,19 @@ import type { Recipient } from '../../shared/phone';
 import { formatNumber } from '../../shared/phone';
 import { analyzeMessage, KR_SMS_BYTES, renderTemplate } from '../../shared/message';
 
+const WEB_HEADER = '[Web 발신]';
+
+/** 문자 내용 템플릿. apply 가 없는 칸은 아직 비어 있는 자리. */
+const TEMPLATES: { label: string; title?: string; apply?: (text: string) => string }[] = [
+  {
+    label: `1. ${WEB_HEADER}`,
+    title: `맨 위에 ${WEB_HEADER} 를 넣습니다`,
+    apply: (t) => (t.startsWith(WEB_HEADER) ? t : t ? `${WEB_HEADER}\n${t}` : `${WEB_HEADER}\n`),
+  },
+  { label: '2. (비어 있음)' },
+  { label: '3. (비어 있음)' },
+];
+
 interface Props {
   template: string;
   onTemplate: (t: string) => void;
@@ -26,11 +39,39 @@ export function MessageEditor({ template, onTemplate, sample }: Props) {
     });
   };
 
+  const applyTemplate = (index: number) => {
+    const apply = TEMPLATES[index]?.apply;
+    if (!apply) return;
+    onTemplate(apply(template));
+    requestAnimationFrame(() => {
+      const el = ref.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+
   return (
     <section className="panel fill">
       <h2>
         <span className="num">3</span> 문자 내용
         <span className="actions">
+          {/* 고르면 바로 적용하고 다시 '템플릿'으로 돌아간다 */}
+          <select
+            className="template-select"
+            value=""
+            onChange={(e) => applyTemplate(Number(e.target.value))}
+            aria-label="템플릿"
+          >
+            <option value="" disabled>
+              템플릿
+            </option>
+            {TEMPLATES.map((t, i) => (
+              <option key={i} value={i} disabled={!t.apply} title={t.title}>
+                {t.label}
+              </option>
+            ))}
+          </select>
           <button onClick={() => insert('{이름}')} title="받는 사람 이름으로 바뀝니다">
             {'{이름}'} 넣기
           </button>

@@ -97,7 +97,17 @@ textarea, input[type='number'] {
   background: var(--input-bg);
   color: var(--text);
 }
-textarea:focus, input:focus { outline: 2px solid var(--focus); border-color: var(--accent); }
+select {
+  font: inherit;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+select:hover { border-color: var(--line-strong); }
+textarea:focus, input:focus, select:focus { outline: 2px solid var(--focus); border-color: var(--accent); }
 code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
 
 .loading { padding: 40px; color: var(--muted); }
