@@ -1,0 +1,149 @@
+package com.smsbridge.provider.conn
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * protocol/PROTOCOL.md 의 폰 쪽 구현. PC 쪽 정의는 desktop/src/shared/protocol.ts.
+ */
+object Protocol {
+    const val VERSION = 1
+
+    // item / job 상태 문자열
+    const val QUEUED = "queued"
+    const val SENDING = "sending"
+    const val SENT = "sent"
+    const val FAILED = "failed"
+    const val CANCELLED = "cancelled"
+
+    const val RUNNING = "running"
+    const val PAUSED = "paused"
+    const val DONE = "done"
+
+    data class DeviceInfo(
+        val manufacturer: String,
+        val model: String,
+        val androidVersion: String,
+        val sdkInt: Int,
+        val appVersionCode: Int,
+        val appVersionName: String,
+    )
+
+    data class Sim(val subId: Int, val slot: Int, val carrier: String, val displayName: String)
+
+    data class Permissions(val sendSms: Boolean, val readPhoneState: Boolean, val postNotifications: Boolean)
+
+    data class StartItem(val id: String, val number: String, val text: String)
+
+    /** PC 에서 온 명령 */
+    sealed class Command {
+        data object Welcome : Command()
+        data class JobStart(val jobId: String, val items: List<StartItem>, val intervalMs: Long, val subId: Int?) : Command()
+        data class JobPause(val jobId: String) : Command()
+        data class JobResume(val jobId: String) : Command()
+        data class JobCancel(val jobId: String) : Command()
+        data object SessionClose : Command()
+        data class Ping(val t: Long) : Command()
+        data class Error(val code: String, val message: String) : Command()
+        data class Unknown(val type: String) : Command()
+    }
+
+    fun parse(text: String): Command {
+        val o = JSONObject(text)
+        return when (val type = o.optString("type")) {
+            "welcome" -> Command.Welcome
+            "job.start" -> {
+                val arr = o.getJSONArray("items")
+                val items = (0 until arr.length()).map { i ->
+                    val item = arr.getJSONObject(i)
+                    StartItem(item.getString("id"), item.getString("number"), item.getString("text"))
+                }
+                Command.JobStart(
+                    jobId = o.getString("jobId"),
+                    items = items,
+                    intervalMs = o.optLong("intervalMs", 5000L).coerceAtLeast(1000L),
+                    subId = if (o.has("subId") && !o.isNull("subId")) o.getInt("subId") else null,
+                )
+            }
+            "job.pause" -> Command.JobPause(o.getString("jobId"))
+            "job.resume" -> Command.JobResume(o.getString("jobId"))
+            "job.cancel" -> Command.JobCancel(o.getString("jobId"))
+            "session.close" -> Command.SessionClose
+            "ping" -> Command.Ping(o.optLong("t"))
+            "error" -> Command.Error(o.optString("code"), o.optString("message"))
+            else -> Command.Unknown(type)
+        }
+    }
+
+    // ---- 폰 → PC ----
+
+    fun hello(
+        token: String,
+        device: DeviceInfo,
+        sims: List<Sim>,
+        permissions: Permissions,
+        job: JSONObject?,
+    ): String = JSONObject()
+        .put("type", "hello")
+        .put("token", token)
+        .put("protocol", VERSION)
+        .put(
+            "device",
+            JSONObject()
+                .put("manufacturer", device.manufacturer)
+                .put("model", device.model)
+                .put("androidVersion", device.androidVersion)
+                .put("sdkInt", device.sdkInt)
+                .put("appVersionCode", device.appVersionCode)
+                .put("appVersionName", device.appVersionName),
+        )
+        .put(
+            "sims",
+            JSONArray().apply {
+                sims.forEach {
+                    put(
+                        JSONObject().put("subId", it.subId).put("slot", it.slot)
+                            .put("carrier", it.carrier).put("displayName", it.displayName),
+                    )
+                }
+            },
+        )
+        .put(
+            "permissions",
+            JSONObject()
+                .put("sendSms", permissions.sendSms)
+                .put("readPhoneState", permissions.readPhoneState)
+                .put("postNotifications", permissions.postNotifications),
+        )
+        .put("job", job ?: JSONObject.NULL)
+        .toString()
+
+    fun itemStatus(jobId: String, itemId: String, status: String, error: String?, parts: Int?): String =
+        JSONObject()
+            .put("type", "item.status")
+            .put("jobId", jobId)
+            .put("itemId", itemId)
+            .put("status", status)
+            .apply {
+                if (error != null) put("error", error)
+                if (parts != null) put("parts", parts)
+            }
+            .toString()
+
+    fun jobState(jobId: String, state: String, sent: Int, failed: Int, total: Int): String =
+        JSONObject()
+            .put("type", "job.state")
+            .put("jobId", jobId)
+            .put("state", state)
+            .put("sent", sent)
+            .put("failed", failed)
+            .put("total", total)
+            .toString()
+
+    fun pong(t: Long): String = JSONObject().put("type", "pong").put("t", t).toString()
+
+    fun error(code: String, message: String, jobId: String? = null): String =
+        JSONObject().put("type", "error").put("code", code).put("message", message)
+            .apply { if (jobId != null) put("jobId", jobId) }
+            .toString()
+}

@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+# 릴리즈 서명 키는 절대 커밋하지 않는다 (따로 백업)
+keystore.properties
+*.jks
+*.keystore
