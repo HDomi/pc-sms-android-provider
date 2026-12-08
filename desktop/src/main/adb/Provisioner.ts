@@ -26,6 +26,7 @@ export class Provisioner {
     private port: number,
     private token: string,
     private report: StepReporter,
+    private opts: { reinstall?: boolean } = {},
   ) {}
 
   async run(): Promise<boolean> {
@@ -62,12 +63,20 @@ export class Provisioner {
       this.report(step, 'error', 'PC 앱에 bridge.apk 가 없습니다 (개발 중이면 npm run apk)');
       return false;
     }
-    if (installed != null && bundled != null && installed >= bundled) {
+    if (!this.opts.reinstall && installed != null && bundled != null && installed >= bundled) {
       this.report(step, 'ok', `설치됨 (v${installed})`);
       return true;
     }
 
-    this.report(step, 'running', installed == null ? '설치 중 · 폰에 확인 창이 뜨면 허용을 눌러 주세요' : `업데이트 중 (v${installed} → v${bundled})`);
+    this.report(
+      step,
+      'running',
+      installed == null
+        ? '설치 중 · 폰에 확인 창이 뜨면 허용을 눌러 주세요'
+        : this.opts.reinstall
+          ? `다시 설치 중 (v${installed} → v${bundled ?? '?'})`
+          : `업데이트 중 (v${installed} → v${bundled})`,
+    );
     // -r: 덮어쓰기(데이터 유지), -g: 설치하면서 런타임 권한 모두 허용
     const r = await this.adb.run(['install', '-r', '-g', this.apk.path], { serial: this.serial, timeoutMs: 180_000 });
     const out = `${r.stdout}\n${r.stderr}`;

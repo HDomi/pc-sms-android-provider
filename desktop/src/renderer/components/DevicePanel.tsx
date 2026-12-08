@@ -16,10 +16,32 @@ interface Props {
 
 export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, onNotice }: Props) {
   const isWin = state.platform === 'win32';
+  const anyConnected = state.devices.some((d) => d.connected);
+  // USB 로는 연결됐는데 폰 앱이 없거나 설치에 실패한 폰
+  const needsInstall = state.devices.find((d) => d.adbState === 'device' && d.steps.install.status === 'error');
+  const reinstall = async (serial: string) => {
+    const r = await bridge().reprovision(serial);
+    if (!r.ok) onNotice({ kind: 'error', text: r.error });
+  };
   return (
     <section className="panel">
       <h2>
         <span className="num">1</span> 폰 연결
+        {(needsInstall || anyConnected) && (
+          <span className="actions">
+            {needsInstall ? (
+              <button
+                className="pill bad pill-btn"
+                onClick={() => void reinstall(needsInstall.serial)}
+                title={`${needsInstall.steps.install.detail ?? ''}\n누르면 폰 앱을 다시 설치합니다`}
+              >
+                앱 다시 설치
+              </button>
+            ) : (
+              <span className="pill ok">연결됨</span>
+            )}
+          </span>
+        )}
       </h2>
 
       {!state.adb.ok && (
@@ -77,6 +99,9 @@ function DeviceCard({
   onNotice: (n: Notice) => void;
 }) {
   const name = d.info ? `${d.info.manufacturer} ${d.info.model}` : d.model ?? d.serial;
+  const visibleSteps = d.connected
+    ? STEP_ORDER.filter((k) => d.steps[k].status === 'warn' || d.steps[k].status === 'error')
+    : STEP_ORDER;
   const reprovision = async () => {
     const r = await bridge().reprovision(d.serial);
     if (!r.ok) onNotice({ kind: 'error', text: r.error });
@@ -97,9 +122,7 @@ function DeviceCard({
             <span className="pill warn">폰에서 허용 필요</span>
           ) : d.adbState !== 'device' ? (
             <span className="pill bad">{d.adbState}</span>
-          ) : d.connected ? (
-            <span className="pill ok">준비 완료</span>
-          ) : (
+          ) : d.connected ? null : (
             <span className="pill">준비 중</span>
           )}
           {d.adbState === 'device' && (
@@ -114,9 +137,10 @@ function DeviceCard({
         <div className="callout warn">폰 화면에 뜬 "USB 디버깅을 허용하시겠습니까?"에서 허용을 눌러 주세요. 창이 안 보이면 케이블을 뺐다 다시 꽂아 주세요.</div>
       )}
 
-      {d.adbState === 'device' && (
+      {/* 연결 완료 뒤에는 단계 설명을 숨기고, 경고 · 오류 단계만 남긴다 */}
+      {d.adbState === 'device' && visibleSteps.length > 0 && (
         <ul className="steps">
-          {STEP_ORDER.map((k) => {
+          {visibleSteps.map((k) => {
             const s = d.steps[k];
             return (
               <li key={k} className={`step ${s.status}`}>

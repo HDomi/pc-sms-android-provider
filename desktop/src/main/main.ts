@@ -52,7 +52,7 @@ function createWindow(): BrowserWindow {
     minHeight: 680,
     show: false,
     title: '이호원의 시스템',
-    backgroundColor: '#f5f6f8',
+    backgroundColor: '#14171c', // 기본 테마(다크) 배경. 첫 페인트 전 흰 화면 방지
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
       contextIsolation: true,
@@ -86,7 +86,7 @@ function registerIpc(c: AppController, u: Updater): void {
       await u.install();
     }),
   );
-  ipcMain.handle('device:reprovision', (_e, serial: string) => wrap(() => c.reprovision(serial)));
+  ipcMain.handle('device:reprovision', (_e, serial: string, reinstall?: boolean) => wrap(() => c.reprovision(serial, !!reinstall)));
   ipcMain.handle('job:start', (_e, req: StartJobRequest) => wrap(() => c.startJob(req)));
   ipcMain.handle('job:pause', () => wrap(() => c.jobs.pause()));
   ipcMain.handle('job:resume', () => wrap(() => c.jobs.resume()));

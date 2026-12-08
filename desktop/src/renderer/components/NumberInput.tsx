@@ -101,7 +101,7 @@ export function NumberInput({ recipients, invalid, onChange, onNotice }: Props) 
   const hidden = recipients.length - visible.length;
 
   return (
-    <section className="panel">
+    <section className="panel fill">
       <h2>
         <span className="num">2</span> 받는 사람
         <span className="actions">
