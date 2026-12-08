@@ -87,6 +87,18 @@ export class AdbRunner {
     return this.run(['kill-server'], { timeoutMs: 5_000 });
   }
 
+  /** 다른 포트에서 도는 adb 서버(보통 다른 프로그램의 5037)를 끈다. */
+  killServerOnPort(port: number): Promise<AdbResult> {
+    return new Promise((resolve) => {
+      execFile(
+        this.adbPath,
+        ['kill-server'],
+        { env: { ...this.env(), ANDROID_ADB_SERVER_PORT: String(port) }, timeout: 5_000, windowsHide: true },
+        (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stdout: String(stdout), stderr: String(stderr || err?.message || '') }),
+      );
+    });
+  }
+
   spawnTrackDevices(): ChildProcessWithoutNullStreams {
     return spawn(this.adbPath, ['track-devices', '-l'], { env: this.env(), windowsHide: true });
   }

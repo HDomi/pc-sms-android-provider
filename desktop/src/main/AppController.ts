@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { createConnection } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { AdbRunner } from './adb/AdbRunner';
 import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
@@ -9,12 +10,19 @@ import type { HelloMsg, PhoneToPc } from '../shared/protocol';
 import { STEP_ORDER, type AppState, type DeviceView, type StartJobRequest, type StepKey, type StepStatus } from '../shared/state';
 
 const CONNECT_TIMEOUT_MS = 20_000;
+/** offline 이 이만큼 이어지면 adb reconnect 로 다시 붙여 본다 */
+const OFFLINE_RETRY_MS = 4_000;
+const OFFLINE_MAX_RETRIES = 3;
+/** 다른 프로그램들이 쓰는 기본 adb 서버 포트 */
+const DEFAULT_ADB_PORT = 5037;
 
 interface DeviceRec {
   view: DeviceView;
   token: string | null;
   provisioning: boolean;
   connectTimer: NodeJS.Timeout | null;
+  offlineTimer: NodeJS.Timeout | null;
+  offlineRetries: number;
 }
 
 export interface ControllerOptions {
@@ -94,6 +102,7 @@ export class AppController extends EventEmitter {
     this.watcher.stop();
     for (const [serial, rec] of this.devices) {
       if (rec.connectTimer) clearTimeout(rec.connectTimer);
+      if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
       this.ws.closeSession(serial);
       if (rec.view.adbState === 'device') await Provisioner.cleanup(this.adb, serial, this.opts.bridgePort);
     }
@@ -150,6 +159,8 @@ export class AppController extends EventEmitter {
           token: null,
           provisioning: false,
           connectTimer: null,
+          offlineTimer: null,
+          offlineRetries: 0,
         };
         this.devices.set(d.serial, rec);
       }
@@ -161,17 +172,69 @@ export class AppController extends EventEmitter {
         rec.view.steps = freshSteps();
         rec.view.connected = false;
       }
+      if (d.state === 'offline') this.scheduleOfflineRetry(d.serial);
+      else {
+        if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
+        rec.offlineTimer = null;
+        rec.offlineRetries = 0;
+      }
     }
     for (const serial of [...this.devices.keys()]) {
       if (seen.has(serial)) continue;
       const rec = this.devices.get(serial)!;
       if (rec.connectTimer) clearTimeout(rec.connectTimer);
+      if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
       if (rec.token) this.tokens.delete(rec.token);
       this.devices.delete(serial);
       // 케이블이 빠지면 WebSocket 도 곧 끊기지만, 표시는 바로 바꾼다.
       this.jobs.handleDisconnect(serial);
     }
     this.changed();
+  }
+
+  /**
+   * offline 이 이어지면 몇 번 adb reconnect 로 다시 붙여 본다.
+   * 그래도 안 되면 다른 adb 서버가 떠 있는지 확인해 화면에 알린다 (윈도우에서 흔한 원인).
+   */
+  private scheduleOfflineRetry(serial: string): void {
+    const rec = this.devices.get(serial);
+    if (!rec || rec.offlineTimer) return;
+    rec.offlineTimer = setTimeout(() => {
+      rec.offlineTimer = null;
+      if (this.devices.get(serial) !== rec || rec.view.adbState !== 'offline') return;
+      void this.detectOtherAdbServer();
+      if (rec.offlineRetries >= OFFLINE_MAX_RETRIES) return;
+      rec.offlineRetries++;
+      void this.adb.run(['reconnect', 'offline'], { timeoutMs: 10_000 }).then(() => {
+        // 다시 붙은 뒤에도 offline 이면 다음 시도를 건다. track-devices 가 상태를 다시 알려 준다.
+        if (this.devices.get(serial) === rec && rec.view.adbState === 'offline') this.scheduleOfflineRetry(serial);
+      });
+    }, OFFLINE_RETRY_MS);
+  }
+
+  private async detectOtherAdbServer(): Promise<boolean> {
+    if (this.opts.adbServerPort === DEFAULT_ADB_PORT) return false;
+    const found = await isPortListening(DEFAULT_ADB_PORT);
+    if (found !== !!this.adbState.otherServer) {
+      this.adbState = { ...this.adbState, otherServer: found };
+      this.changed();
+    }
+    return found;
+  }
+
+  /**
+   * 화면의 "다시 연결"(offline 폰). 다른 adb 서버가 폰을 잡고 있으면 그 서버를 끄고, offline 폰을 다시 붙인다.
+   * 다른 프로그램(에뮬레이터 등)의 폰 연결은 끊기므로 화면에서 먼저 알리고 누르게 한다.
+   */
+  async fixOffline(): Promise<void> {
+    if (await this.detectOtherAdbServer()) {
+      await this.adb.killServerOnPort(DEFAULT_ADB_PORT);
+      await new Promise((r) => setTimeout(r, 1000));
+      await this.detectOtherAdbServer();
+    }
+    for (const rec of this.devices.values()) rec.offlineRetries = 0;
+    await this.adb.run(['reconnect', 'offline'], { timeoutMs: 10_000 });
+    for (const [serial, rec] of this.devices) if (rec.view.adbState === 'offline') this.scheduleOfflineRetry(serial);
   }
 
   private setStep(serial: string, step: StepKey, status: StepStatus, detail?: string): void {
@@ -261,4 +324,14 @@ export class AppController extends EventEmitter {
       // 케이블이 빠지는 중이면 확인 실패는 무시한다
     }
   }
+}
+
+function isPortListening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = createConnection({ host: '127.0.0.1', port });
+    const done = (v: boolean) => (sock.destroy(), resolve(v));
+    sock.setTimeout(1000, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
 }

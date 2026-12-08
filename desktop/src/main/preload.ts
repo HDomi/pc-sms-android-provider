@@ -11,6 +11,7 @@ const api = {
   },
   /** reinstall: 같은 버전이 깔려 있어도 폰 앱을 다시 설치한다 */
   reprovision: (serial: string, reinstall = false): Promise<IpcResult> => ipcRenderer.invoke('device:reprovision', serial, reinstall),
+  fixOffline: (): Promise<IpcResult> => ipcRenderer.invoke('device:fixOffline'),
   startJob: (req: StartJobRequest): Promise<IpcResult<string>> => ipcRenderer.invoke('job:start', req),
   pauseJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:pause'),
   resumeJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:resume'),

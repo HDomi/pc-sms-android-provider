@@ -74,6 +74,7 @@ export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, o
           d={d}
           selected={d.serial === selectedSerial}
           onSelect={() => onSelect(d.serial)}
+          otherAdb={!!state.adb.otherServer}
           subId={subId}
           onSubId={onSubId}
           onNotice={onNotice}
@@ -87,6 +88,7 @@ function DeviceCard({
   d,
   selected,
   onSelect,
+  otherAdb,
   subId,
   onSubId,
   onNotice,
@@ -94,6 +96,7 @@ function DeviceCard({
   d: DeviceView;
   selected: boolean;
   onSelect: () => void;
+  otherAdb: boolean;
   subId: number | undefined;
   onSubId: (id: number) => void;
   onNotice: (n: Notice) => void;
@@ -102,6 +105,11 @@ function DeviceCard({
   const visibleSteps = d.connected
     ? STEP_ORDER.filter((k) => d.steps[k].status === 'warn' || d.steps[k].status === 'error')
     : STEP_ORDER;
+  const fixOffline = async () => {
+    if (otherAdb && !window.confirm('다른 프로그램의 adb 를 끄고 폰을 다시 연결합니다.\n\n에뮬레이터 · 안드로이드 스튜디오 · 미러링 프로그램 등 그 adb 를 쓰던 프로그램의 폰 연결은 끊깁니다.')) return;
+    const r = await bridge().fixOffline();
+    if (!r.ok) onNotice({ kind: 'error', text: r.error });
+  };
   const reprovision = async () => {
     const r = await bridge().reprovision(d.serial);
     if (!r.ok) onNotice({ kind: 'error', text: r.error });
@@ -120,6 +128,8 @@ function DeviceCard({
         <div className="device-badge">
           {d.adbState === 'unauthorized' ? (
             <span className="pill warn">폰에서 허용 필요</span>
+          ) : d.adbState === 'offline' ? (
+            <span className="pill bad">오프라인</span>
           ) : d.adbState !== 'device' ? (
             <span className="pill bad">{d.adbState}</span>
           ) : d.connected ? null : (
@@ -138,6 +148,25 @@ function DeviceCard({
       )}
 
       {/* 연결 완료 뒤에는 단계 설명을 숨기고, 경고 · 오류 단계만 남긴다 */}
+      {d.adbState === 'offline' && (
+        <div className="callout error offline-help" onClick={(e) => e.stopPropagation()}>
+          {otherAdb ? (
+            <>
+              다른 프로그램의 adb(에뮬레이터 · 안드로이드 스튜디오 · 미러링 프로그램 등)가 이 폰을 잡고 있어 연결되지 않습니다. 그 프로그램을 끄거나 아래 버튼을 눌러 주세요.
+            </>
+          ) : (
+            <>
+              폰이 오프라인 상태라 앱을 설치할 수 없습니다. 자동으로 다시 붙여 보는 중입니다. 계속 이러면 케이블을 뺐다 다시 꽂거나, 폰에서 USB 디버깅을 껐다 켜 주세요.
+            </>
+          )}
+          <div className="offline-actions">
+            <button className="small-btn" onClick={() => void fixOffline()}>
+              {otherAdb ? '다른 adb 끄고 다시 연결' : '다시 연결'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {d.adbState === 'device' && visibleSteps.length > 0 && (
         <ul className="steps">
           {visibleSteps.map((k) => {

@@ -85,7 +85,8 @@ export interface UpdateView {
 export interface AppState {
   platform: string;
   update: UpdateView;
-  adb: { path: string; ok: boolean; version?: string; error?: string; serverPort: number };
+  /** otherServer: 다른 프로그램의 adb 서버(5037)가 떠 있음. 윈도우에서는 폰을 서로 잡으려 해 offline 이 된다. */
+  adb: { path: string; ok: boolean; version?: string; error?: string; serverPort: number; otherServer?: boolean };
   bridge: { port: number; listening: boolean; error?: string };
   apk: { available: boolean; versionCode?: number; versionName?: string };
   devices: DeviceView[];
