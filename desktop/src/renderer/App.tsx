@@ -7,6 +7,7 @@ import { NumberInput } from './components/NumberInput';
 import { MessageEditor } from './components/MessageEditor';
 import { SendPanel } from './components/SendPanel';
 import { UpdateBadge } from './components/UpdateBadge';
+import { applyTheme, loadTheme, type Theme } from './theme';
 
 export interface Notice {
   kind: 'error' | 'info';
@@ -21,6 +22,9 @@ export function App() {
   const [selectedSerial, setSelectedSerial] = useState<string | null>(null);
   const [subId, setSubId] = useState<number | undefined>(undefined);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [theme, setTheme] = useState<Theme>(loadTheme);
+
+  useEffect(() => applyTheme(theme), [theme]);
 
   useEffect(() => {
     void bridge().getState().then(setState);
@@ -70,6 +74,13 @@ export function App() {
             jobRunning={!!state.job && (state.job.state === 'running' || state.job.state === 'starting')}
             onNotice={setNotice}
           />
+          <button
+            className="theme-toggle"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            title={theme === 'dark' ? '라이트 모드로 바꿉니다' : '다크 모드로 바꿉니다'}
+          >
+            {theme === 'dark' ? '☀ 라이트' : '☾ 다크'}
+          </button>
         </div>
       </header>
 
