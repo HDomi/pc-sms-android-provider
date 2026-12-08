@@ -112,13 +112,17 @@ export class AppController extends EventEmitter {
     };
   }
 
-  /** 화면의 "다시 연결" 버튼 */
-  reprovision(serial: string): void {
+  /** 화면의 "다시 연결" 버튼. reinstall 이면 같은 버전이어도 폰 앱을 다시 설치한다 (설정 창). */
+  reprovision(serial: string, reinstall = false): void {
     const rec = this.devices.get(serial);
     if (!rec) throw new Error('연결된 기기가 아닙니다');
     if (rec.view.adbState !== 'device') throw new Error('폰에서 USB 디버깅을 허용해 주세요');
     if (rec.provisioning) return;
-    void this.provision(serial);
+    if (reinstall && !this.opts.apk.path) throw new Error('PC 앱에 폰 앱 설치 파일이 없습니다');
+    if (reinstall && this.jobs.current && (this.jobs.current.state === 'running' || this.jobs.current.state === 'starting')) {
+      throw new Error('문자를 보내는 중에는 폰 앱을 다시 설치할 수 없습니다');
+    }
+    void this.provision(serial, reinstall);
   }
 
   startJob(req: StartJobRequest): string {
@@ -177,7 +181,7 @@ export class AppController extends EventEmitter {
     this.changed();
   }
 
-  private async provision(serial: string): Promise<void> {
+  private async provision(serial: string, reinstall = false): Promise<void> {
     const rec = this.devices.get(serial);
     if (!rec || rec.provisioning) return;
     rec.provisioning = true;
@@ -188,7 +192,7 @@ export class AppController extends EventEmitter {
     this.tokens.set(token, serial);
     this.changed();
     try {
-      const p = new Provisioner(this.adb, serial, this.opts.apk, this.opts.bridgePort, token, (s, st, det) => this.setStep(serial, s, st, det));
+      const p = new Provisioner(this.adb, serial, this.opts.apk, this.opts.bridgePort, token, (s, st, det) => this.setStep(serial, s, st, det), { reinstall });
       const ok = await p.run();
       if (!ok || !this.devices.has(serial)) return;
       if (this.ws.isConnected(serial) && rec.view.connected) return; // 서비스가 벌써 hello 를 보냄

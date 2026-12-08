@@ -2,27 +2,19 @@ import { useRef } from 'react';
 import type { Recipient } from '../../shared/phone';
 import { formatNumber } from '../../shared/phone';
 import { analyzeMessage, KR_SMS_BYTES, renderTemplate } from '../../shared/message';
+import { applyTemplate, type MessageTemplate } from '../templates';
 
-const WEB_HEADER = '[Web 발신]';
-
-/** 문자 내용 템플릿. apply 가 없는 칸은 아직 비어 있는 자리. */
-const TEMPLATES: { label: string; title?: string; apply?: (text: string) => string }[] = [
-  {
-    label: `1. ${WEB_HEADER}`,
-    title: `맨 위에 ${WEB_HEADER} 를 넣습니다`,
-    apply: (t) => (t.startsWith(WEB_HEADER) ? t : t ? `${WEB_HEADER}\n${t}` : `${WEB_HEADER}\n`),
-  },
-  { label: '2. (비어 있음)' },
-  { label: '3. (비어 있음)' },
-];
+const MANAGE = '__manage__';
 
 interface Props {
   template: string;
   onTemplate: (t: string) => void;
   sample?: Recipient;
+  templates: MessageTemplate[];
+  onManageTemplates: () => void;
 }
 
-export function MessageEditor({ template, onTemplate, sample }: Props) {
+export function MessageEditor({ template, onTemplate, sample, templates, onManageTemplates }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const preview = sample ? renderTemplate(template, { name: sample.name, number: formatNumber(sample.number) }) : template;
   const a = analyzeMessage(preview);
@@ -39,10 +31,13 @@ export function MessageEditor({ template, onTemplate, sample }: Props) {
     });
   };
 
-  const applyTemplate = (index: number) => {
-    const apply = TEMPLATES[index]?.apply;
-    if (!apply) return;
-    onTemplate(apply(template));
+  const pickTemplate = (value: string) => {
+    if (value === MANAGE) return onManageTemplates();
+    const t = templates.find((x) => x.id === value);
+    if (!t) return;
+    // 사용자 템플릿은 내용을 통째로 바꾸므로, 쓰던 내용이 있으면 먼저 묻는다
+    if (!t.builtin && template.trim() && template !== t.body && !window.confirm(`지금 쓴 내용을 "${t.name}" 템플릿으로 바꿀까요?`)) return;
+    onTemplate(applyTemplate(t, template));
     requestAnimationFrame(() => {
       const el = ref.current;
       if (!el) return;
@@ -57,20 +52,16 @@ export function MessageEditor({ template, onTemplate, sample }: Props) {
         <span className="num">3</span> 문자 내용
         <span className="actions">
           {/* 고르면 바로 적용하고 다시 '템플릿'으로 돌아간다 */}
-          <select
-            className="template-select"
-            value=""
-            onChange={(e) => applyTemplate(Number(e.target.value))}
-            aria-label="템플릿"
-          >
+          <select className="template-select" value="" onChange={(e) => pickTemplate(e.target.value)} aria-label="템플릿">
             <option value="" disabled>
               템플릿
             </option>
-            {TEMPLATES.map((t, i) => (
-              <option key={i} value={i} disabled={!t.apply} title={t.title}>
-                {t.label}
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.builtin ? `${t.name} (기본)` : t.name}
               </option>
             ))}
+            <option value={MANAGE}>템플릿 관리…</option>
           </select>
           <button onClick={() => insert('{이름}')} title="받는 사람 이름으로 바뀝니다">
             {'{이름}'} 넣기

@@ -86,7 +86,7 @@ function registerIpc(c: AppController, u: Updater): void {
       await u.install();
     }),
   );
-  ipcMain.handle('device:reprovision', (_e, serial: string) => wrap(() => c.reprovision(serial)));
+  ipcMain.handle('device:reprovision', (_e, serial: string, reinstall?: boolean) => wrap(() => c.reprovision(serial, !!reinstall)));
   ipcMain.handle('job:start', (_e, req: StartJobRequest) => wrap(() => c.startJob(req)));
   ipcMain.handle('job:pause', () => wrap(() => c.jobs.pause()));
   ipcMain.handle('job:resume', () => wrap(() => c.jobs.resume()));

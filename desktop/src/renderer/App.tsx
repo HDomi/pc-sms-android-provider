@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { AppState } from '../shared/state';
 import type { InvalidLine, Recipient } from '../shared/phone';
 import { bridge } from './api';
@@ -7,7 +7,9 @@ import { NumberInput } from './components/NumberInput';
 import { MessageEditor } from './components/MessageEditor';
 import { SendPanel } from './components/SendPanel';
 import { UpdateBadge } from './components/UpdateBadge';
+import { SettingsModal } from './components/SettingsModal';
 import { applyTheme, loadTheme, type Theme } from './theme';
+import { BUILTIN_TEMPLATES, loadUserTemplates, saveUserTemplates, type MessageTemplate } from './templates';
 
 export interface Notice {
   kind: 'error' | 'info';
@@ -25,6 +27,10 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(loadTheme);
 
   useEffect(() => applyTheme(theme), [theme]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const [userTemplates, setUserTemplates] = useState<MessageTemplate[]>(loadUserTemplates);
+  const changeUserTemplates = (list: MessageTemplate[]) => (setUserTemplates(list), saveUserTemplates(list));
 
   useEffect(() => {
     void bridge().getState().then(setState);
@@ -56,6 +62,8 @@ export function App() {
 
   if (!state) return <div className="loading">불러오는 중…</div>;
 
+  const jobRunning = !!state.job && (state.job.state === 'running' || state.job.state === 'starting');
+
   return (
     <div className="app">
       <header className="topbar">
@@ -70,7 +78,7 @@ export function App() {
           </span>
           <UpdateBadge
             u={state.update}
-            jobRunning={!!state.job && (state.job.state === 'running' || state.job.state === 'starting')}
+            jobRunning={jobRunning}
             onNotice={setNotice}
           />
           <button
@@ -80,6 +88,9 @@ export function App() {
             aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
           >
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+          </button>
+          <button className="header-btn" onClick={() => setSettingsOpen(true)} title="템플릿 편집 · 업데이트 확인 · 폰 앱 다시 설치">
+            <GearIcon /> 설정
           </button>
         </div>
       </header>
@@ -106,7 +117,13 @@ export function App() {
             onChange={(r, i) => (setRecipients(r), setInvalid(i))}
             onNotice={setNotice}
           />
-          <MessageEditor template={template} onTemplate={setTemplate} sample={recipients[0]} />
+          <MessageEditor
+            template={template}
+            onTemplate={setTemplate}
+            sample={recipients[0]}
+            templates={[...BUILTIN_TEMPLATES, ...userTemplates]}
+            onManageTemplates={() => setSettingsOpen(true)}
+          />
         </div>
         <div className="col">
           <SendPanel
@@ -119,6 +136,17 @@ export function App() {
           />
         </div>
       </main>
+
+      {settingsOpen && (
+        <SettingsModal
+          state={state}
+          jobRunning={jobRunning}
+          userTemplates={userTemplates}
+          onUserTemplates={changeUserTemplates}
+          onClose={closeSettings}
+          onNotice={setNotice}
+        />
+      )}
     </div>
   );
 }
@@ -136,6 +164,15 @@ function MoonIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </svg>
   );
 }
