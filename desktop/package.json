@@ -1,0 +1,127 @@
+{
+  "name": "sms-bridge-desktop",
+  "productName": "이호원의 시스템",
+  "version": "0.1.0",
+  "description": "USB로 연결한 안드로이드 폰으로 문자를 일괄 전송하는 PC 앱",
+  "private": true,
+  "main": "dist/main/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build-main.mjs && vite build",
+    "start": "npm run build && node scripts/electron.mjs",
+    "smoke": "npm run build && node scripts/electron.mjs --smoke",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "apk": "node scripts/copy-apk.mjs",
+    "platform-tools:mac": "node scripts/fetch-platform-tools.mjs mac",
+    "platform-tools:win": "node scripts/fetch-platform-tools.mjs win",
+    "dist:mac": "npm run build && electron-builder --mac dmg --arm64 --x64 --publish never",
+    "dist:win": "npm run build && electron-builder --win nsis portable --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.smsbridge.desktop",
+    "productName": "SMS Bridge",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/**/*.map",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bridge.apk",
+        "to": "bridge.apk"
+      },
+      {
+        "from": "resources/bridge.apk.json",
+        "to": "bridge.apk.json"
+      },
+      {
+        "from": "resources/platform-tools/${os}",
+        "to": "platform-tools"
+      }
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "identity": null,
+      "extendInfo": {
+        "CFBundleDisplayName": "이호원의 시스템",
+        "LSHasLocalizedDisplayName": true
+      },
+      "extraResources": [
+        {
+          "from": "build/mac/ko.lproj/InfoPlist.strings",
+          "to": "ko.lproj/InfoPlist.strings"
+        },
+        {
+          "from": "build/mac/en.lproj/InfoPlist.strings",
+          "to": "en.lproj/InfoPlist.strings"
+        }
+      ]
+    },
+    "dmg": {
+      "artifactName": "SMS-Bridge-${version}-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "SMS-Bridge-Setup-${version}.${ext}",
+      "shortcutName": "이호원의 시스템",
+      "uninstallDisplayName": "이호원의 시스템"
+    },
+    "portable": {
+      "artifactName": "SMS-Bridge-${version}-portable.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "HDomi",
+        "repo": "pc-sms-android-provider",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "electron-winstaller": false
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}

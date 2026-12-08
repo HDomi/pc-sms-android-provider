@@ -1,0 +1,27 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { AppState, IpcResult, StartJobRequest } from '../shared/state';
+
+// 화면(renderer)이 쓸 수 있는 기능은 이것뿐이다. Node · Electron 은 화면에 노출하지 않는다.
+const api = {
+  getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
+  onState: (cb: (s: AppState) => void): (() => void) => {
+    const h = (_e: unknown, s: AppState) => cb(s);
+    ipcRenderer.on('state', h);
+    return () => ipcRenderer.off('state', h);
+  },
+  reprovision: (serial: string): Promise<IpcResult> => ipcRenderer.invoke('device:reprovision', serial),
+  startJob: (req: StartJobRequest): Promise<IpcResult<string>> => ipcRenderer.invoke('job:start', req),
+  pauseJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:pause'),
+  resumeJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:resume'),
+  cancelJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:cancel'),
+  retryJob: (serial?: string): Promise<IpcResult<string>> => ipcRenderer.invoke('job:retry', serial),
+  clearJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:clear'),
+  exportJob: (): Promise<IpcResult<string | null>> => ipcRenderer.invoke('job:export'),
+  checkUpdate: (): Promise<IpcResult> => ipcRenderer.invoke('update:check'),
+  installUpdate: (): Promise<IpcResult> => ipcRenderer.invoke('update:install'),
+  openNumbersFile: (): Promise<IpcResult<{ name: string; text: string } | null>> => ipcRenderer.invoke('file:openNumbers'),
+};
+
+export type BridgeApi = typeof api;
+
+contextBridge.exposeInMainWorld('bridge', api);

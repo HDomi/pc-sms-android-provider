@@ -1,0 +1,128 @@
+// PC 앱의 main 쪽 전체(AppController)를 가짜 adb + 가짜 폰에 붙여 처음부터 끝까지 돌린다.
+// 기기 감지 → 설치 → 권한 → 설정 → 터널 → 서비스 실행 → 폰 접속(hello/토큰) → 발송 → 일시정지/재개 → 취소 → 종료
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { AppController } from '../src/main/AppController';
+
+const FAKE_ADB = path.join(__dirname, 'fixtures/fake-adb.mjs');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smsb-e2e-'));
+const LOG = path.join(tmp, 'adb.log');
+const APK = path.join(tmp, 'bridge.apk');
+const PORT = 47000 + Math.floor(Math.random() * 500) + 100;
+
+function waitFor<T>(c: AppController, pred: () => T | undefined | false, ms = 10_000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      const v = pred();
+      if (v) {
+        c.off('change', check);
+        clearTimeout(t);
+        resolve(v);
+      }
+    };
+    const t = setTimeout(() => {
+      c.off('change', check);
+      reject(new Error('timeout: ' + JSON.stringify(c.getState(), null, 1).slice(0, 2000)));
+    }, ms);
+    c.on('change', check);
+    check();
+  });
+}
+
+describe.skipIf(process.platform === 'win32')('e2e (fake adb + mock phone)', () => {
+  let c: AppController;
+
+  beforeAll(async () => {
+    fs.writeFileSync(APK, 'fake');
+    process.env.FAKE_ADB_LOG = LOG;
+    c = new AppController({
+      adbPath: FAKE_ADB,
+      adbServerPort: 5999,
+      bridgePort: PORT,
+      apk: { path: APK, packageName: 'com.smsbridge.provider', versionCode: 1, versionName: '0.1.0' },
+    });
+    await c.start();
+  });
+
+  afterAll(async () => {
+    await c.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('기기를 감지해 자동으로 준비하고 폰이 토큰으로 접속한다', async () => {
+    const s0 = c.getState();
+    expect(s0.adb.ok).toBe(true);
+    expect(s0.bridge.listening).toBe(true);
+    const dev = await waitFor(c, () => c.getState().devices.find((d) => d.connected));
+    expect(dev.serial).toBe('FAKE001');
+    expect(Object.values(dev.steps).map((s) => s.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
+    expect(dev.sims).toHaveLength(2);
+    expect(dev.info?.model).toBe('Pixel Test');
+
+    const log = fs.readFileSync(LOG, 'utf8');
+    expect(log).toContain('-s FAKE001 install -r -g ' + APK);
+    expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.SEND_SMS');
+    expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.POST_NOTIFICATIONS'); // sdk 34
+    expect(log).toContain('shell settings put global sms_outgoing_check_max_count 100000');
+    expect(log).toContain('shell dumpsys deviceidle whitelist +com.smsbridge.provider');
+    expect(log).toContain(`reverse tcp:${PORT} tcp:${PORT}`);
+    expect(log).toMatch(/am start-foreground-service -n com\.smsbridge\.provider\/\.BridgeService --es token [0-9a-f]{32} --ei port \d+/);
+  });
+
+  it('보내기: 성공 · 실패가 번호별로 반영되고 완료된다', async () => {
+    const id = c.startJob({
+      serial: 'FAKE001',
+      intervalMs: 1000,
+      subId: 2,
+      items: [
+        { number: '01011112222', name: '가', text: '안녕하세요 가님' },
+        { number: '01099990000', name: '나', text: '안녕하세요 나님' },
+        { number: '01033334444', name: '다', text: '가'.repeat(80) },
+      ],
+    });
+    const job = await waitFor(c, () => (c.getState().job?.state === 'done' ? c.getState().job! : undefined));
+    expect(job.id).toBe(id);
+    expect(job.counts).toEqual({ total: 3, sent: 2, failed: 1, cancelled: 0, pending: 0 });
+    expect(job.items[1]).toMatchObject({ status: 'failed', error: '전송 실패 (통신사 또는 단말 오류)' });
+    expect(job.items[2].parts).toBe(2);
+  });
+
+  it('못 보낸 건 다시 보내기 → 새 작업으로 실패 건만', async () => {
+    const id = c.jobs.retryUnsent();
+    const job = await waitFor(c, () => (c.getState().job?.id === id && c.getState().job?.state === 'done' ? c.getState().job! : undefined));
+    expect(job.items.map((i) => i.number)).toEqual(['01099990000']);
+  });
+
+  it('일시정지 → 재개 → 취소', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ number: `0101234${String(i).padStart(4, '1')}`, name: '', text: 'x' }));
+    c.jobs.clear();
+    c.startJob({ serial: 'FAKE001', intervalMs: 1000, items: many });
+    await waitFor(c, () => (c.getState().job?.counts.sent ?? 0) >= 2);
+    c.jobs.pause();
+    await waitFor(c, () => c.getState().job?.state === 'paused');
+    await new Promise((r) => setTimeout(r, 300));
+    const sentAtPause = c.getState().job!.counts.sent;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(c.getState().job!.counts.sent).toBe(sentAtPause); // 멈춰 있음
+    c.jobs.resume();
+    await waitFor(c, () => (c.getState().job?.counts.sent ?? 0) > sentAtPause + 1);
+    c.jobs.cancel();
+    const job = await waitFor(c, () => (c.getState().job?.state === 'cancelled' ? c.getState().job! : undefined));
+    expect(job.counts.cancelled).toBeGreaterThan(0);
+    expect(job.counts.pending).toBe(0);
+    expect(job.counts.sent + job.counts.failed + job.counts.cancelled).toBe(40);
+  });
+
+  it('모르는 토큰으로는 접속할 수 없다', async () => {
+    const { default: WebSocket } = await import('ws');
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
+    const reply = await new Promise<string>((resolve) => {
+      ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', token: 'nope', protocol: 1, device: {}, sims: [], permissions: {} })));
+      ws.on('message', (d) => resolve(d.toString()));
+    });
+    expect(JSON.parse(reply)).toMatchObject({ type: 'error', code: 'bad_token' });
+    await new Promise((r) => ws.on('close', r));
+  });
+});

@@ -1,0 +1,145 @@
+import type { AppState, DeviceView, StepStatus } from '../../shared/state';
+import { STEP_LABELS, STEP_ORDER } from '../../shared/state';
+import { bridge } from '../api';
+import type { Notice } from '../App';
+
+const ICON: Record<StepStatus, string> = { pending: '○', running: '◌', ok: '●', warn: '▲', error: '✕' };
+
+interface Props {
+  state: AppState;
+  selectedSerial: string | null;
+  onSelect: (serial: string) => void;
+  subId: number | undefined;
+  onSubId: (id: number) => void;
+  onNotice: (n: Notice) => void;
+}
+
+export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, onNotice }: Props) {
+  const isWin = state.platform === 'win32';
+  return (
+    <section className="panel">
+      <h2>
+        <span className="num">1</span> 폰 연결
+      </h2>
+
+      {!state.adb.ok && (
+        <div className="callout error">
+          adb를 실행할 수 없습니다. {state.adb.error}
+          <div className="muted small">경로: {state.adb.path}</div>
+        </div>
+      )}
+      {state.bridge.error && <div className="callout error">{state.bridge.error}</div>}
+
+      {state.adb.ok && state.devices.length === 0 && (
+        <div className="empty">
+          <p className="strong">USB 디버깅을 켠 안드로이드 폰을 케이블로 연결하세요.</p>
+          <ol className="howto">
+            <li>폰 설정 → 휴대전화 정보 → 소프트웨어 정보 → <b>빌드번호</b>를 7번 누르기</li>
+            <li>설정 → 개발자 옵션 → <b>USB 디버깅</b> 켜기</li>
+            <li>케이블 연결 후 폰에 뜨는 "USB 디버깅을 허용하시겠습니까?"에서 <b>허용</b></li>
+          </ol>
+          {isWin && (
+            <p className="muted small">
+              폰을 꽂아도 여기 안 나오면 USB 드라이버가 필요합니다 (삼성: Samsung USB Driver, 픽셀: Google USB Driver).
+            </p>
+          )}
+        </div>
+      )}
+
+      {state.devices.map((d) => (
+        <DeviceCard
+          key={d.serial}
+          d={d}
+          selected={d.serial === selectedSerial}
+          onSelect={() => onSelect(d.serial)}
+          subId={subId}
+          onSubId={onSubId}
+          onNotice={onNotice}
+        />
+      ))}
+    </section>
+  );
+}
+
+function DeviceCard({
+  d,
+  selected,
+  onSelect,
+  subId,
+  onSubId,
+  onNotice,
+}: {
+  d: DeviceView;
+  selected: boolean;
+  onSelect: () => void;
+  subId: number | undefined;
+  onSubId: (id: number) => void;
+  onNotice: (n: Notice) => void;
+}) {
+  const name = d.info ? `${d.info.manufacturer} ${d.info.model}` : d.model ?? d.serial;
+  const reprovision = async () => {
+    const r = await bridge().reprovision(d.serial);
+    if (!r.ok) onNotice({ kind: 'error', text: r.error });
+  };
+
+  return (
+    <div className={`device ${selected ? 'selected' : ''} ${d.connected ? 'connected' : ''}`} onClick={d.connected ? onSelect : undefined}>
+      <div className="device-head">
+        <div>
+          <div className="device-name">
+            {d.connected && <input type="radio" checked={selected} onChange={onSelect} aria-label="이 폰으로 보내기" />}
+            {name}
+          </div>
+          <div className="muted small">{d.serial}</div>
+        </div>
+        <div className="device-badge">
+          {d.adbState === 'unauthorized' ? (
+            <span className="pill warn">폰에서 허용 필요</span>
+          ) : d.adbState !== 'device' ? (
+            <span className="pill bad">{d.adbState}</span>
+          ) : d.connected ? (
+            <span className="pill ok">준비 완료</span>
+          ) : (
+            <span className="pill">준비 중</span>
+          )}
+          {d.adbState === 'device' && (
+            <button className="link" onClick={(e) => (e.stopPropagation(), void reprovision())}>
+              다시 연결
+            </button>
+          )}
+        </div>
+      </div>
+
+      {d.adbState === 'unauthorized' && (
+        <div className="callout warn">폰 화면에 뜬 "USB 디버깅을 허용하시겠습니까?"에서 허용을 눌러 주세요. 창이 안 보이면 케이블을 뺐다 다시 꽂아 주세요.</div>
+      )}
+
+      {d.adbState === 'device' && (
+        <ul className="steps">
+          {STEP_ORDER.map((k) => {
+            const s = d.steps[k];
+            return (
+              <li key={k} className={`step ${s.status}`}>
+                <span className="icon">{ICON[s.status]}</span>
+                <span className="label">{STEP_LABELS[k]}</span>
+                {s.detail && <span className="detail">{s.detail}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {d.connected && d.sims.length > 1 && (
+        <div className="sim-select" onClick={(e) => e.stopPropagation()}>
+          <span>보낼 SIM</span>
+          {d.sims.map((s) => (
+            <label key={s.subId}>
+              <input type="radio" name={`sim-${d.serial}`} checked={subId === s.subId} onChange={() => onSubId(s.subId)} />
+              SIM {s.slot + 1} · {s.carrier || s.displayName}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
