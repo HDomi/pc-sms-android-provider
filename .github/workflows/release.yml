@@ -7,6 +7,11 @@
 #   ANDROID_KEY_PASSWORD       키 비밀번호 (키스토어 비밀번호와 같으면 생략 가능)
 #
 # 절차: desktop/package.json 의 version 을 올려 커밋 → git tag v<version> → git push origin v<version>
+#
+# 작업 두 개로 나눈다.
+#   apk     : 우분투 러너 (Android SDK 가 미리 설치돼 있음). 서명한 APK 를 만들어 넘긴다.
+#   desktop : 맥 러너. APK 를 받아 동봉하고 dmg 와 윈도우 exe(NSIS, 맥에서도 빌드됨)를 만든 뒤 릴리즈에 올린다.
+#   (맥 Apple Silicon 러너에는 Android SDK 가 없어 한 러너에서 다 하면 SDK 설치 단계가 실패한다)
 name: release
 
 on:
@@ -25,17 +30,15 @@ concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
 jobs:
-  release:
-    # 맥 러너 한 대에서 dmg 와 윈도우 exe(NSIS)를 모두 만든다 (exe 는 맥에서도 빌드된다).
-    runs-on: macos-latest
-    timeout-minutes: 60
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # electron-builder 가 OS별 Electron 을 따로 받는다
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false' # 코드 서명 인증서 없음
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
 
@@ -46,20 +49,16 @@ jobs:
             echo "::error::태그 $TAG 와 desktop/package.json 의 version($VERSION)이 다릅니다"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
+      - name: Android SDK 확인
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
 
       - name: 서명 키 준비
         env:
@@ -72,21 +71,13 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "SMS_BRIDGE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
-      - name: 설치 · 타입 검사 · 테스트
-        working-directory: desktop
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
-
       - name: 폰 앱(APK) 빌드 · 서명
-        working-directory: desktop
         env:
           SMS_BRIDGE_REQUIRE_SIGNING: '1'
           SMS_BRIDGE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           SMS_BRIDGE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           SMS_BRIDGE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: npm run apk
+        run: node desktop/scripts/copy-apk.mjs # gradlew assembleRelease → desktop/resources/bridge.apk(.json)
 
       - name: APK 서명 확인
         run: |
@@ -96,6 +87,54 @@ jobs:
             echo "::error::디버그 키로 서명됐습니다"
             exit 1
           fi
+          cat desktop/resources/bridge.apk.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bridge-apk
+          path: |
+            desktop/resources/bridge.apk
+            desktop/resources/bridge.apk.json
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    needs: apk
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # electron-builder 가 OS별 Electron 을 따로 받는다
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false' # 코드 서명 인증서 없음
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: 버전 읽기
+        run: echo "VERSION=$(node -p "require('./desktop/package.json').version")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: 설치 · 타입 검사 · 테스트
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: bridge-apk
+          path: desktop/resources
+
+      - name: 동봉할 APK 확인
+        run: |
+          ls -la desktop/resources
+          cat desktop/resources/bridge.apk.json
 
       - name: 맥 dmg (arm64, x64)
         working-directory: desktop
