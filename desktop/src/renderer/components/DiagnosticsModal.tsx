@@ -23,6 +23,16 @@ function explain(state: AppState, d: DeviceView | undefined): { title: string; t
     }
     return { title: 'adb · PC 상태', tips: [] };
   }
+  const authTips = [
+    '폰 잠금을 풀고 "USB 디버깅을 허용하시겠습니까?"에서 "이 컴퓨터에서 항상 허용"을 체크하고 허용',
+    '창이 안 보이면 케이블을 뺐다 다시 꽂기',
+    '그래도 안 보이면: 폰 개발자 옵션 → "USB 디버깅 권한 승인 취소" → USB 디버깅 껐다 켜기 → 다시 꽂기',
+    '삼성: 설정 → 보안 및 개인정보 보호 → "자동 차단" 끄기',
+    '"진단 실행"의 adb 키 지문이 폰의 허용 창 지문과 같은지, 키 파일이 있는지 확인 (키가 매번 바뀌면 "항상 허용"이 소용없습니다)',
+  ];
+  if (d.adbState === 'offline' && d.authPending) {
+    return { title: '폰에서 USB 디버깅 허용을 기다리는 중입니다 (오프라인으로 보이는 건 허용 전이라서입니다)', tips: authTips };
+  }
   switch (d.adbState) {
     case 'offline':
       return {
@@ -40,10 +50,7 @@ function explain(state: AppState, d: DeviceView | undefined): { title: string; t
         ],
       };
     case 'unauthorized':
-      return {
-        title: '폰에서 USB 디버깅을 허용하지 않았습니다',
-        tips: ['폰 화면의 "USB 디버깅을 허용하시겠습니까?"에서 "이 컴퓨터에서 항상 허용"을 체크하고 허용', '창이 안 보이면 케이블을 다시 꽂거나 USB 디버깅을 껐다 켜기'],
-      };
+      return { title: '폰에서 USB 디버깅을 허용하지 않았습니다', tips: authTips };
     case 'authorizing':
     case 'connecting':
       return { title: '폰과 연결하는 중입니다', tips: ['잠시 기다려도 그대로면 케이블을 다시 꽂아 보세요'] };
@@ -118,7 +125,7 @@ export function DiagnosticsModal({ state, serial, onClose, onNotice }: Props) {
     const parts = [
       `# 이호원의 시스템 진단 로그 (PC 앱 v${state.update.current})`,
       `상태: ${info.title}`,
-      d ? `기기: ${d.serial} · adb 상태 ${d.adbState} · 모델 ${d.model ?? '-'}` : '',
+      d ? `기기: ${d.serial} · adb 상태 ${d.adbState}${d.authPending ? ' (허용 대기)' : ''} · 모델 ${d.model ?? '-'}` : '',
       d ? STEP_ORDER.map((k) => `- ${STEP_LABELS[k]}: ${d.steps[k].status}${d.steps[k].detail ? ` · ${d.steps[k].detail}` : ''}`).join('\n') : '',
       `adb: ${state.adb.ok ? state.adb.version ?? '' : `실행 실패 ${state.adb.error ?? ''}`} · ${state.adb.path} · 포트 ${state.adb.serverPort}`,
       diag ? `\n## 진단 실행 결과\n${diag}` : '',

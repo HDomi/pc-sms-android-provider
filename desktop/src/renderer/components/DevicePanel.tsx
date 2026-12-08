@@ -107,6 +107,8 @@ function DeviceCard({
 }) {
   const name = d.info ? `${d.info.manufacturer} ${d.info.model}` : d.model ?? d.serial;
   const hasError = STEP_ORDER.some((k) => d.steps[k].status === 'error');
+  // 윈도우에서는 허용을 기다리는 동안 unauthorized ↔ offline 을 오간다. 그 offline 은 허용 문제로 안내한다.
+  const needsAuth = d.adbState === 'unauthorized' || (d.adbState === 'offline' && !!d.authPending);
   const visibleSteps = d.connected
     ? STEP_ORDER.filter((k) => d.steps[k].status === 'warn' || d.steps[k].status === 'error')
     : STEP_ORDER;
@@ -131,7 +133,7 @@ function DeviceCard({
           <div className="muted small">{d.serial}</div>
         </div>
         <div className="device-badge">
-          {d.adbState === 'unauthorized' ? (
+          {needsAuth ? (
             <StatusChip className="warn" label="폰에서 허용 필요" onClick={onShowDiag} />
           ) : d.adbState === 'offline' ? (
             <StatusChip className="bad" label="오프라인" onClick={onShowDiag} />
@@ -151,12 +153,19 @@ function DeviceCard({
         </div>
       </div>
 
-      {d.adbState === 'unauthorized' && (
-        <div className="callout warn">폰 화면에 뜬 "USB 디버깅을 허용하시겠습니까?"에서 허용을 눌러 주세요. 창이 안 보이면 케이블을 뺐다 다시 꽂아 주세요.</div>
+      {needsAuth && (
+        <div className="callout warn">
+          폰 잠금을 풀고, 화면에 뜬 "USB 디버깅을 허용하시겠습니까?"에서 <b>이 컴퓨터에서 항상 허용</b>을 체크한 뒤 허용을 눌러 주세요.
+          <ol className="small">
+            <li>창이 안 보이면 케이블을 뺐다 다시 꽂기</li>
+            <li>그래도 안 보이면 폰 개발자 옵션 → "USB 디버깅 권한 승인 취소" → USB 디버깅 껐다 켜기 → 다시 꽂기</li>
+            <li>삼성: 설정 → 보안 및 개인정보 보호 → "자동 차단" 끄기</li>
+          </ol>
+        </div>
       )}
 
       {/* 연결 완료 뒤에는 단계 설명을 숨기고, 경고 · 오류 단계만 남긴다 */}
-      {d.adbState === 'offline' && (
+      {d.adbState === 'offline' && !d.authPending && (
         <div className="callout error offline-help" onClick={(e) => e.stopPropagation()}>
           {otherAdb ? (
             <>

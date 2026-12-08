@@ -4,6 +4,7 @@ import { arch, release } from 'node:os';
 import { DiagLog } from './DiagLog';
 import { randomBytes } from 'node:crypto';
 import { AdbRunner } from './adb/AdbRunner';
+import { adbKeyInfo, adbServerLogPath, formatAdbKeyInfo, listAdbProcesses, tailFile } from './adb/adbHost';
 import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
 import { Provisioner, type ApkInfo } from './adb/Provisioner';
 import { WsServer } from './bridge/WsServer';
@@ -13,9 +14,17 @@ import { STEP_LABELS, STEP_ORDER, type AppState, type DiagLogs, type DeviceView,
 
 const CONNECT_TIMEOUT_MS = 20_000;
 const STATUS_TEXT: Record<StepStatus, string> = { pending: '대기', running: '진행 중', ok: '완료', warn: '경고', error: '실패' };
-/** offline 이 이만큼 이어지면 adb reconnect 로 다시 붙여 본다 */
-const OFFLINE_RETRY_MS = 4_000;
+/**
+ * offline 이 이만큼 이어지면 그 폰만 adb reconnect 로 다시 붙여 본다.
+ * 꽂은 직후의 offline 은 연결 · 인증 협상 중이라 정상이다. 너무 빨리 끊으면 폰의 허용 창까지 닫히므로 넉넉히 기다린다.
+ */
+const OFFLINE_RETRY_MS = 10_000;
+/** 한 번 꽂은 동안(목록에서 빠지거나 device 가 되기 전까지) 자동 재연결 횟수 */
 const OFFLINE_MAX_RETRIES = 3;
+/** 폰의 허용(RSA 키 확인)을 기다리는 상태. 이때 연결을 끊으면 폰의 허용 창이 닫혀 영영 허용할 수 없다. */
+const AUTH_STATES = new Set(['unauthorized', 'authorizing']);
+/** 우리가 reconnect 로 끊은 폰은 잠깐 목록에서 빠졌다 다시 잡힌다. 이 시간 안에 다시 잡히면 같은 연결로 보고 횟수를 이어 센다. */
+const KICK_MEMORY_MS = 20_000;
 /** 다른 프로그램들이 쓰는 기본 adb 서버 포트 */
 const DEFAULT_ADB_PORT = 5037;
 
@@ -25,7 +34,10 @@ interface DeviceRec {
   provisioning: boolean;
   connectTimer: NodeJS.Timeout | null;
   offlineTimer: NodeJS.Timeout | null;
+  /** 이번에 꽂은 동안 자동 재연결한 횟수. unauthorized ↔ offline 을 오가도 되돌리지 않는다. */
   offlineRetries: number;
+  /** 이번에 꽂은 동안 unauthorized · authorizing 을 본 적 있음 = 폰의 허용을 기다리는 중. 자동 재연결을 하지 않는다. */
+  authSeen: boolean;
 }
 
 export interface ControllerOptions {
@@ -56,6 +68,11 @@ export class AppController extends EventEmitter {
   private watcher: DeviceWatcher;
   private devices = new Map<string, DeviceRec>();
   private tokens = new Map<string, string>(); // token → serial
+  /**
+   * 우리가 reconnect 로 끊은 폰의 재연결 횟수 · 허용 대기 여부. 끊긴 폰은 목록에서 빠졌다 새로 잡히므로(DeviceRec 이 새로 생김)
+   * 이걸 이어 주지 않으면 횟수가 매번 0 이 돼 끝없이 다시 붙인다.
+   */
+  private kicked = new Map<string, { at: number; retries: number; authSeen: boolean }>();
   private adbState: AppState['adb'];
   private bridgeState: AppState['bridge'];
 
@@ -99,6 +116,7 @@ export class AppController extends EventEmitter {
       await this.adb.startServer();
       this.adbState = { ...this.adbState, ok: true, version, error: undefined };
       this.log.add(null, 'info', `adb 서버 시작 (포트 ${this.opts.adbServerPort}) · ${version} · ${this.opts.adbPath}`);
+      this.logAdbKey();
       this.watcher.start();
     } catch (e) {
       this.log.add(null, 'error', `adb 실행 실패: ${(e as Error).message} · ${this.opts.adbPath}`);
@@ -163,15 +181,24 @@ export class AppController extends EventEmitter {
       lines.push(`다른 adb 서버 ${DEFAULT_ADB_PORT}: ${(await this.detectOtherAdbServer()) ? '열림 (다른 프로그램의 adb 가 돌고 있음)' : '닫힘'}`);
     }
     lines.push(`연결 서버 ${this.opts.bridgePort}: ${this.bridgeState.listening ? '동작 중' : `멈춤 ${this.bridgeState.error ?? ''}`}`);
+    lines.push('', '# adb 키 (폰의 "USB 디버깅 허용"이 기억하는 이 PC 의 키)', formatAdbKeyInfo(adbKeyInfo()));
+    lines.push('', '# adb 프로세스', await listAdbProcesses());
     if (serial) {
       const rec = this.devices.get(serial);
-      lines.push('', `# 기기 ${serial}`, `화면 상태: ${rec?.view.adbState ?? 'adb 목록에 없음'}`);
+      lines.push(
+        '',
+        `# 기기 ${serial}`,
+        `화면 상태: ${rec?.view.adbState ?? 'adb 목록에 없음'}${rec?.authSeen ? ' · 폰의 허용 대기 중 (자동 재연결 안 함)' : ''}`,
+        ...(rec ? [`자동 재연결: ${rec.offlineRetries}/${OFFLINE_MAX_RETRIES}번`] : []),
+      );
       lines.push('', '# adb get-state', out(await this.adb.run(['get-state'], { serial, timeoutMs: 8_000 })));
       if (rec?.view.adbState === 'device') {
         lines.push('', '# 폰 정보', out(await this.adb.shell(serial, ['getprop', 'ro.product.manufacturer;', 'getprop', 'ro.product.model;', 'getprop', 'ro.build.version.release'], 10_000)));
         lines.push('', '# adb reverse --list', out(await this.adb.run(['reverse', '--list'], { serial, timeoutMs: 8_000 })));
       }
     }
+    const serverLog = adbServerLogPath();
+    lines.push('', `# adb 서버 로그 (마지막 40줄, ${serverLog})`, tailFile(serverLog, 40) ?? '(파일 없음)');
     return lines.join('\n');
   }
 
@@ -202,7 +229,14 @@ export class AppController extends EventEmitter {
           connectTimer: null,
           offlineTimer: null,
           offlineRetries: 0,
+          authSeen: false,
         };
+        const k = this.kicked.get(d.serial);
+        if (k && Date.now() - k.at < KICK_MEMORY_MS) {
+          rec.offlineRetries = k.retries;
+          rec.authSeen = k.authSeen;
+        }
+        this.kicked.delete(d.serial);
         this.devices.set(d.serial, rec);
       }
       const wasReady = rec.view.adbState === 'device';
@@ -217,12 +251,18 @@ export class AppController extends EventEmitter {
         rec.view.steps = freshSteps();
         rec.view.connected = false;
       }
-      if (d.state === 'offline') this.scheduleOfflineRetry(d.serial);
-      else {
-        if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
-        rec.offlineTimer = null;
+      if (AUTH_STATES.has(d.state) && !rec.authSeen) {
+        rec.authSeen = true;
+        this.log.add(d.serial, 'warn', '폰의 USB 디버깅 허용을 기다리는 중. 허용하기 전까지는 자동 재연결을 하지 않음 (끊으면 폰의 허용 창이 닫힘)');
+      }
+      if (d.state === 'device') {
+        // 연결에 성공했으니 다음에 문제가 생기면 처음부터 다시 센다.
+        rec.authSeen = false;
         rec.offlineRetries = 0;
       }
+      rec.view.authPending = rec.authSeen && d.state !== 'device';
+      if (d.state === 'offline' && !rec.authSeen) this.scheduleOfflineRetry(d.serial);
+      else this.clearOfflineTimer(rec);
     }
     for (const serial of [...this.devices.keys()]) {
       if (seen.has(serial)) continue;
@@ -230,7 +270,8 @@ export class AppController extends EventEmitter {
       if (rec.connectTimer) clearTimeout(rec.connectTimer);
       if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
       if (rec.token) this.tokens.delete(rec.token);
-      this.log.add(serial, 'warn', 'adb 목록에서 빠짐 (케이블이 빠졌거나 USB 연결이 끊김)');
+      const k = this.kicked.get(serial);
+      this.log.add(serial, 'warn', k && Date.now() - k.at < KICK_MEMORY_MS ? 'adb 목록에서 잠깐 빠짐 (다시 연결하는 중)' : 'adb 목록에서 빠짐 (케이블이 빠졌거나 USB 연결이 끊김)');
       this.devices.delete(serial);
       // 케이블이 빠지면 WebSocket 도 곧 끊기지만, 표시는 바로 바꾼다.
       this.jobs.handleDisconnect(serial);
@@ -239,15 +280,16 @@ export class AppController extends EventEmitter {
   }
 
   /**
-   * offline 이 이어지면 몇 번 adb reconnect 로 다시 붙여 본다.
+   * offline 이 이어지면 그 폰만 몇 번 adb reconnect 로 다시 붙여 본다.
+   * 폰의 허용을 기다리는 중(authSeen)이면 하지 않는다: 끊으면 폰의 허용 창이 닫혀 사용자가 누를 수 없다.
    * 그래도 안 되면 다른 adb 서버가 떠 있는지 확인해 화면에 알린다 (윈도우에서 흔한 원인).
    */
   private scheduleOfflineRetry(serial: string): void {
     const rec = this.devices.get(serial);
-    if (!rec || rec.offlineTimer) return;
+    if (!rec || rec.offlineTimer || rec.authSeen) return;
     rec.offlineTimer = setTimeout(() => {
       rec.offlineTimer = null;
-      if (this.devices.get(serial) !== rec || rec.view.adbState !== 'offline') return;
+      if (this.devices.get(serial) !== rec || rec.view.adbState !== 'offline' || rec.authSeen) return;
       void this.detectOtherAdbServer();
       if (rec.offlineRetries >= OFFLINE_MAX_RETRIES) {
         this.log.add(serial, 'error', `offline 이 계속돼 자동 재연결(${OFFLINE_MAX_RETRIES}번)을 멈춤. 케이블 · 포트 · 폰의 USB 디버깅 · 보안 프로그램을 확인하세요`);
@@ -255,11 +297,28 @@ export class AppController extends EventEmitter {
       }
       rec.offlineRetries++;
       this.log.add(serial, 'warn', `offline 이 ${OFFLINE_RETRY_MS / 1000}초 넘게 이어져 다시 연결 시도 (${rec.offlineRetries}/${OFFLINE_MAX_RETRIES})`);
-      void this.adb.run(['reconnect', 'offline'], { timeoutMs: 10_000 }).then(() => {
+      void this.reconnectDevice(serial).then(() => {
         // 다시 붙은 뒤에도 offline 이면 다음 시도를 건다. track-devices 가 상태를 다시 알려 준다.
-        if (this.devices.get(serial) === rec && rec.view.adbState === 'offline') this.scheduleOfflineRetry(serial);
+        const now = this.devices.get(serial);
+        if (now && now.view.adbState === 'offline') this.scheduleOfflineRetry(serial);
       });
     }, OFFLINE_RETRY_MS);
+  }
+
+  private clearOfflineTimer(rec: DeviceRec): void {
+    if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
+    rec.offlineTimer = null;
+  }
+
+  /**
+   * 그 폰 하나만 다시 붙인다 (adb -s <시리얼> reconnect, 어떤 상태든 받아 준다).
+   * `adb reconnect offline` 은 쓰지 않는다: device 가 아닌 폰을 모두 끊어서, 허용 창을 띄운 unauthorized 폰까지 끊긴다.
+   */
+  private async reconnectDevice(serial: string): Promise<void> {
+    const rec = this.devices.get(serial);
+    if (rec) this.kicked.set(serial, { at: Date.now(), retries: rec.offlineRetries, authSeen: rec.authSeen });
+    const r = await this.adb.run(['reconnect'], { serial, timeoutMs: 10_000 });
+    if (r.code !== 0) this.log.add(serial, 'warn', `adb reconnect 실패: ${`${r.stderr} ${r.stdout}`.trim() || `종료 코드 ${r.code}`}`);
   }
 
   private async detectOtherAdbServer(): Promise<boolean> {
@@ -285,9 +344,28 @@ export class AppController extends EventEmitter {
       await new Promise((r) => setTimeout(r, 1000));
       await this.detectOtherAdbServer();
     }
-    for (const rec of this.devices.values()) rec.offlineRetries = 0;
-    await this.adb.run(['reconnect', 'offline'], { timeoutMs: 10_000 });
-    for (const [serial, rec] of this.devices) if (rec.view.adbState === 'offline') this.scheduleOfflineRetry(serial);
+    // 사용자가 누른 것이니 횟수를 다시 센다. 허용 대기(unauthorized) 폰은 끊으면 허용 창이 닫히므로 건드리지 않는다.
+    const targets = [...this.devices].filter(([, rec]) => rec.view.adbState === 'offline');
+    for (const [, rec] of targets) {
+      rec.offlineRetries = 0;
+      this.clearOfflineTimer(rec);
+    }
+    await Promise.all(targets.map(([serial]) => this.reconnectDevice(serial)));
+    for (const [serial] of targets) {
+      const rec = this.devices.get(serial);
+      if (rec?.view.adbState === 'offline') this.scheduleOfflineRetry(serial);
+    }
+  }
+
+  /** adb 서버를 띄운 뒤 adb 키 상태를 남긴다. 키를 저장하지 못하면 폰의 "항상 허용"이 소용없어 매번 허용 창이 뜬다. */
+  private logAdbKey(): void {
+    try {
+      const k = adbKeyInfo();
+      if (!k.exists) this.log.add(null, 'warn', `adb 키 파일 없음: ${formatAdbKeyInfo(k)}`);
+      else this.log.add(null, 'info', `adb 키 지문 ${k.fingerprint ?? '알 수 없음'} (폰의 허용 창 지문과 같아야 함) · ${k.dir}`);
+    } catch (e) {
+      this.log.add(null, 'warn', `adb 키 확인 실패: ${(e as Error).message}`);
+    }
   }
 
   private setStep(serial: string, step: StepKey, status: StepStatus, detail?: string): void {

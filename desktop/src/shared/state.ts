@@ -22,6 +22,11 @@ export interface StepView {
 export interface DeviceView {
   serial: string;
   adbState: string;
+  /**
+   * 폰의 USB 디버깅 허용을 기다리는 중. unauthorized 를 본 뒤로 아직 device 가 안 됐으면 true 다.
+   * 윈도우에서는 허용 대기 중에 unauthorized ↔ offline 을 오가므로, offline 이어도 이 값이 true 면 허용 안내를 보여 준다.
+   */
+  authPending?: boolean;
   model?: string;
   steps: Record<StepKey, StepView>;
   /** 폰 앱이 hello 를 보내 연결된 상태 */
