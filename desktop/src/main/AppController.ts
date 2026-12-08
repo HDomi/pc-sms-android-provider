@@ -73,6 +73,11 @@ export class AppController extends EventEmitter {
    * 이걸 이어 주지 않으면 횟수가 매번 0 이 돼 끝없이 다시 붙인다.
    */
   private kicked = new Map<string, { at: number; retries: number; authSeen: boolean }>();
+  /**
+   * 시리얼 → 마지막으로 알아낸 모델명. adb 는 device 상태일 때만 model 을 알려 주므로,
+   * 목록에서 빠졌다가 offline · unauthorized 로 다시 잡혀도 시리얼 대신 이 이름을 보여 준다.
+   */
+  private knownModels = new Map<string, string>();
   private adbState: AppState['adb'];
   private bridgeState: AppState['bridge'];
 
@@ -228,7 +233,7 @@ export class AppController extends EventEmitter {
       if (!rec) {
         rec = {
           // adbState 는 아래에서 채운다. 여기서 d.state 를 넣으면 처음 꽂힌 기기를 '이미 준비됨'으로 보고 자동 준비를 건너뛴다.
-          view: { serial: d.serial, adbState: '', model: d.model, steps: freshSteps(), connected: false, sims: [] },
+          view: { serial: d.serial, adbState: '', model: this.knownModels.get(d.serial) ?? d.model, steps: freshSteps(), connected: false, sims: [] },
           token: null,
           provisioning: false,
           connectTimer: null,
@@ -250,7 +255,9 @@ export class AppController extends EventEmitter {
         this.log.add(d.serial, d.state === 'device' ? 'info' : 'warn', `adb 상태: ${rec.view.adbState || '(처음 감지)'} → ${d.state}${extra ? ` · ${extra}` : ''}`);
       }
       rec.view.adbState = d.state;
-      if (d.model) rec.view.model = d.model;
+      // 폰 앱이 알려 준 이름(제조사 + 모델)이 있으면 그걸 계속 쓴다. adb 이름(SM A525F)으로 바뀌며 깜박이지 않게.
+      if (d.model && !this.knownModels.has(d.serial)) this.knownModels.set(d.serial, d.model);
+      rec.view.model = this.knownModels.get(d.serial) ?? rec.view.model;
       if (d.state === 'device' && !wasReady) void this.provision(d.serial);
       if (d.state !== 'device' && wasReady) {
         rec.view.steps = freshSteps();
@@ -428,6 +435,7 @@ export class AppController extends EventEmitter {
     rec.view.connected = true;
     this.log.add(serial, 'info', `폰 앱 접속 · ${hello.device.manufacturer} ${hello.device.model} · Android ${hello.device.androidVersion} · 앱 v${hello.device.appVersionName}`);
     rec.view.info = hello.device;
+    this.knownModels.set(serial, `${hello.device.manufacturer} ${hello.device.model}`);
     rec.view.sims = Array.isArray(hello.sims) ? hello.sims : [];
     rec.view.permissions = hello.permissions;
     const d = hello.device;
