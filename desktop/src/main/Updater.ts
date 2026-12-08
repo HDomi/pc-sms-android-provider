@@ -94,7 +94,9 @@ export class Updater extends EventEmitter {
 
   private async checkAuto(): Promise<void> {
     if (!this.auto) {
-      const { autoUpdater } = await import('electron-updater');
+      // import() 로 부르면 Node 가 CJS 를 ESM 으로 감싸면서 getter 로 정의된 autoUpdater 를 못 찾아 undefined 가 된다.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
       autoUpdater.setFeedURL({ provider: 'github', owner: this.o.owner, repo: this.o.repo, releaseType: 'release' });
       autoUpdater.autoDownload = true; // 새 버전이 있으면 미리 받아 둔다
       autoUpdater.autoInstallOnAppQuit = true; // 받은 뒤 그냥 종료해도 다음 실행 전에 설치된다
