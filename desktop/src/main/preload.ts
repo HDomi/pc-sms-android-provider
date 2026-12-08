@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AppState, DiagLogs, IpcResult, StartJobRequest } from '../shared/state';
+import type { Finding, FixAction } from '../shared/troubleshoot';
 
 // 화면(renderer)이 쓸 수 있는 기능은 이것뿐이다. Node · Electron 은 화면에 노출하지 않는다.
 const api = {
@@ -14,6 +15,9 @@ const api = {
   fixOffline: (): Promise<IpcResult> => ipcRenderer.invoke('device:fixOffline'),
   /** 연결 초기화: 폰 연결을 모두 끊고 adb 서버를 다시 띄워 처음부터 준비. killOthers 면 다른 프로그램의 adb 서버도 끈다 */
   resetConnection: (killOthers = false): Promise<IpcResult> => ipcRenderer.invoke('device:reset', killOthers),
+  /** 연결 문제 해결: 진단 → 쉬운 말의 문제 · 해결 버튼 목록 */
+  diagnose: (): Promise<IpcResult<Finding[]>> => ipcRenderer.invoke('fix:diagnose'),
+  applyFix: (a: FixAction): Promise<IpcResult> => ipcRenderer.invoke('fix:apply', a),
   getLogs: (serial?: string | null): Promise<IpcResult<DiagLogs>> => ipcRenderer.invoke('diag:logs', serial ?? null),
   runDiagnostics: (serial?: string | null): Promise<IpcResult<string>> => ipcRenderer.invoke('diag:run', serial ?? null),
   startJob: (req: StartJobRequest): Promise<IpcResult<string>> => ipcRenderer.invoke('job:start', req),

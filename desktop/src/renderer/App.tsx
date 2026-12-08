@@ -9,6 +9,7 @@ import { SendPanel } from './components/SendPanel';
 import { UpdateBadge } from './components/UpdateBadge';
 import { SettingsModal } from './components/SettingsModal';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
+import { TroubleshootModal } from './components/TroubleshootModal';
 import { applyTheme, loadTheme, type Theme } from './theme';
 import { BUILTIN_TEMPLATES, loadUserTemplates, saveUserTemplates, type MessageTemplate } from './templates';
 
@@ -33,6 +34,9 @@ export function App() {
   // 진단 창: undefined = 닫힘, null = adb · PC 전체, 문자열 = 그 폰
   const [diagSerial, setDiagSerial] = useState<string | null | undefined>(undefined);
   const closeDiag = useCallback(() => setDiagSerial(undefined), []);
+  const [troubleOpen, setTroubleOpen] = useState(false);
+  const openTrouble = useCallback(() => setTroubleOpen(true), []);
+  const closeTrouble = useCallback(() => setTroubleOpen(false), []);
   const [userTemplates, setUserTemplates] = useState<MessageTemplate[]>(loadUserTemplates);
   const changeUserTemplates = (list: MessageTemplate[]) => (setUserTemplates(list), saveUserTemplates(list));
 
@@ -97,6 +101,13 @@ export function App() {
           >
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
           </button>
+          <button
+            className={`header-btn ${hasTrouble(state) ? 'trouble' : ''}`}
+            onClick={openTrouble}
+            title="폰이 안 잡히거나 연결이 안 될 때 원인을 찾아 버튼 하나로 고칩니다"
+          >
+            {hasTrouble(state) ? '⚠ ' : ''}문제 해결
+          </button>
           <button className="header-btn" onClick={() => setSettingsOpen(true)} title="템플릿 편집 · 업데이트 확인 · 폰 앱 다시 설치">
             <GearIcon /> 설정
           </button>
@@ -119,6 +130,7 @@ export function App() {
             onSubId={setSubId}
             onNotice={setNotice}
             onShowDiag={setDiagSerial}
+            onTroubleshoot={openTrouble}
           />
           <NumberInput
             recipients={recipients}
@@ -148,6 +160,9 @@ export function App() {
 
       {diagSerial !== undefined && <DiagnosticsModal state={state} serial={diagSerial} onClose={closeDiag} onNotice={setNotice} />}
 
+      {troubleOpen && (
+        <TroubleshootModal state={state} onClose={closeTrouble} onNotice={setNotice} onShowLogs={() => (setTroubleOpen(false), setDiagSerial(state.devices[0]?.serial ?? null))} />
+      )}
       {settingsOpen && (
         <SettingsModal
           state={state}
@@ -160,6 +175,12 @@ export function App() {
       )}
     </div>
   );
+}
+
+/** 연결에 문제가 있어 보이면 "문제 해결" 버튼을 빨갛게 */
+function hasTrouble(s: AppState): boolean {
+  if (!s.adb.ok || s.bridge.error || s.devices.length === 0) return true;
+  return s.devices.every((d) => !d.connected) && s.devices.some((d) => d.adbState !== 'device' || Object.values(d.steps).some((x) => x.status === 'error'));
 }
 
 function SunIcon() {

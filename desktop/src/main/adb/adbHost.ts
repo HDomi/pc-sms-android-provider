@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PHONE_VENDORS, type UsbDevice } from '../../shared/troubleshoot';
 
 /**
  * PC 쪽 adb 상태를 진단용으로 모은다: adb 키(폰의 "USB 디버깅 허용"이 기억하는 PC 의 신분증) · 떠 있는 adb 프로세스 · adb 서버 로그.
@@ -216,4 +217,52 @@ export function windowsUsbDiagnostics(timeoutMs = 15_000): Promise<string> {
       resolve(String(stdout).trim() || (err ? `확인 실패: ${String(stderr || err.message).trim()}` : '(없음)')),
     );
   });
+}
+
+const USB_SUSPEND = ['2a737441-1930-4402-8d77-b2bebba308a3', '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'];
+
+function powershell(script: string, timeoutMs = 15_000): Promise<{ ok: boolean; out: string }> {
+  // 한글 장치 이름이 깨지지 않게 출력은 UTF-8 로
+  const ps = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`;
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: timeoutMs, windowsHide: true, encoding: 'utf8' }, (err, stdout) =>
+      resolve({ ok: !err, out: String(stdout ?? '') }),
+    );
+  });
+}
+
+/** `상태<TAB>클래스<TAB>이름<TAB>장치 ID` 줄들을 읽는다 */
+export function parseUsbProbe(out: string): UsbDevice[] {
+  return out
+    .split(/\r?\n/)
+    .map((l) => l.split('\t'))
+    .filter((p) => p.length >= 4 && p[3].trim())
+    .map(([status, cls, name, id]) => ({ status: status.trim(), cls: cls.trim(), name: name.trim(), id: id.trim() }));
+}
+
+/**
+ * 윈도우 장치 관리자에서 폰으로 보이는 USB 장치 (제조사 VID 또는 ADB · Android 이름). 못 읽으면 null.
+ * 케이블 · 드라이버 · USB 디버깅 중 무엇이 문제인지 가르는 데 쓴다.
+ */
+export async function windowsUsbProbe(): Promise<UsbDevice[] | null> {
+  const vids = Object.keys(PHONE_VENDORS).join('|');
+  const r = await powershell(
+    `Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^USB.VID_(${vids})' -or $_.Class -eq 'AndroidUsbDeviceClass' -or $_.FriendlyName -match 'ADB Interface|SAMSUNG_Android' } | ForEach-Object { '{0}{4}{1}{4}{2}{4}{3}' -f $_.Status, $_.Class, $_.FriendlyName, $_.InstanceId, [char]9 }`,
+  );
+  return r.ok ? parseUsbProbe(r.out) : null;
+}
+
+/** 윈도우 USB 선택적 일시 중단(절전)이 켜져 있는지 (전원 연결 시 기준). 모르면 null. */
+export async function usbSuspendEnabled(): Promise<boolean | null> {
+  const r = await powershell(`powercfg /qh SCHEME_CURRENT ${USB_SUSPEND.join(' ')}`);
+  // 출력은 언어마다 다르지만 현재 값 줄만 0x 로 시작한다: 첫째가 AC(전원 연결), 둘째가 DC(배터리)
+  const vals = [...r.out.matchAll(/0x([0-9a-f]{8})/gi)].map((m) => parseInt(m[1], 16));
+  return r.ok && vals.length > 0 ? vals.some((v) => v !== 0) : null;
+}
+
+/** USB 절전을 끈다 (현재 전원 구성표의 AC · DC 모두). 끈 뒤 다시 읽어 확인한다. */
+export async function disableUsbSuspend(): Promise<boolean> {
+  const g = USB_SUSPEND.join(' ');
+  await powershell(`powercfg /setacvalueindex SCHEME_CURRENT ${g} 0; powercfg /setdcvalueindex SCHEME_CURRENT ${g} 0; powercfg /setactive SCHEME_CURRENT`);
+  return (await usbSuspendEnabled()) === false;
 }

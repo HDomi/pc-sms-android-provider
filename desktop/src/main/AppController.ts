@@ -4,7 +4,21 @@ import { arch, release } from 'node:os';
 import { DiagLog } from './DiagLog';
 import { randomBytes } from 'node:crypto';
 import { AdbRunner } from './adb/AdbRunner';
-import { adbKeyInfo, adbServerLogPath, formatAdbKeyInfo, killPid, listAdbProcesses, listForeignAdbServers, tailFile, windowsUsbDiagnostics, type AdbServerProc } from './adb/adbHost';
+import {
+  adbKeyInfo,
+  adbServerLogPath,
+  disableUsbSuspend,
+  formatAdbKeyInfo,
+  killPid,
+  listAdbProcesses,
+  listForeignAdbServers,
+  tailFile,
+  usbSuspendEnabled,
+  windowsUsbDiagnostics,
+  windowsUsbProbe,
+  type AdbServerProc,
+} from './adb/adbHost';
+import { buildFindings, type Finding, type FixAction } from '../shared/troubleshoot';
 import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
 import { Provisioner, type ApkInfo } from './adb/Provisioner';
 import { WsServer } from './bridge/WsServer';
@@ -249,6 +263,57 @@ export class AppController extends EventEmitter {
     void this.provision(serial, reinstall);
   }
 
+  /**
+   * "연결 문제 해결" 창의 진단. 지금 상태에 더해 다른 adb 서버 · 윈도우 USB 장치 · USB 절전을 직접 확인해
+   * 쉬운 말의 문제와 해결 버튼 목록을 만든다 (규칙은 shared/troubleshoot.ts).
+   */
+  async troubleshoot(): Promise<Finding[]> {
+    const win = this.platform === 'win32';
+    const [, usb, usbSuspend] = await Promise.all([
+      this.adbState.ok ? this.detectOtherAdbServer() : Promise.resolve(false),
+      win ? windowsUsbProbe().catch(() => null) : Promise.resolve(null),
+      win ? usbSuspendEnabled().catch(() => null) : Promise.resolve(null),
+    ]);
+    const findings = buildFindings({ state: this.getState(), usb, usbSuspend });
+    this.log.add(null, 'info', `문제 해결 진단: ${findings.length ? findings.map((f) => f.id).join(', ') : '문제 없음'}`);
+    return findings;
+  }
+
+  /** "연결 문제 해결" 창의 해결 버튼. openUrl · restartApp 은 Electron 이 필요해 main.ts 가 처리한다. */
+  async applyFix(a: FixAction): Promise<void> {
+    this.log.add(a.serial ?? null, 'info', `문제 해결 버튼: ${a.label} (${a.kind})`);
+    switch (a.kind) {
+      case 'recheck':
+        return;
+      case 'reset':
+        return this.resetConnection();
+      case 'resetKillOthers':
+        return this.resetConnection({ killOthers: true });
+      case 'fixOffline':
+        return this.fixOffline();
+      case 'reprovision':
+      case 'reinstall':
+        return this.reprovision(this.requireSerial(a), a.kind === 'reinstall');
+      case 'openPhoneApp': {
+        const serial = this.requireSerial(a);
+        const r = await this.adb.shell(serial, ['am', 'start', '-n', `${this.opts.apk.packageName}/.ui.StatusActivity`], 15_000);
+        if (r.code !== 0 || /Error/i.test(r.stdout + r.stderr)) throw new Error('폰에서 앱을 열지 못했습니다. 폰 잠금을 풀고 다시 눌러 주세요');
+        return;
+      }
+      case 'disableUsbSuspend':
+        if (!(await disableUsbSuspend())) throw new Error('USB 절전을 끄지 못했습니다. 제어판 → 전원 옵션 → 고급 설정 → USB 설정에서 직접 꺼 주세요');
+        this.log.add(null, 'info', 'USB 선택적 일시 중단(절전)을 끔');
+        return;
+      default:
+        throw new Error(`이 화면에서 처리할 수 없는 동작: ${a.kind}`);
+    }
+  }
+
+  private requireSerial(a: FixAction): string {
+    if (!a.serial || !this.devices.has(a.serial)) throw new Error('폰이 연결돼 있지 않습니다. 다시 확인을 눌러 주세요');
+    return a.serial;
+  }
+
   getLogs(serial?: string | null): DiagLogs {
     return this.log.get(serial);
   }
@@ -428,7 +493,8 @@ export class AppController extends EventEmitter {
       others = [{ pid: 0, exe: '', port: DEFAULT_ADB_PORT }];
     }
     const found = others.length > 0;
-    const desc = others.map((s) => `포트 ${s.port}${s.exe ? ` · ${s.exe}` : ''}${s.pid ? ` (PID ${s.pid})` : ''}`).join(', ');
+    // 화면에 보여 줄 거라 경로 대신 프로그램 이름만 (전체 경로는 진단 실행의 adb 프로세스 목록에 있다)
+    const desc = others.map((s) => `${s.exe ? s.exe.split(/[\\/]/).pop() : 'adb'} · 포트 ${s.port}${s.pid ? ` · PID ${s.pid}` : ''}`).join(', ');
     if (found !== !!this.adbState.otherServer || desc !== this.otherServerDesc) {
       this.log.add(null, found ? 'warn' : 'info', found ? `다른 adb 서버가 돌고 있음: ${desc}` : '다른 adb 서버 없음');
       this.otherServerDesc = desc;

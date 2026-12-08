@@ -6,6 +6,7 @@ import { Updater } from './Updater';
 import { decodeText, findAdb, findApk } from './paths';
 import { DEFAULT_BRIDGE_PORT } from '../shared/protocol';
 import type { AppState, IpcResult, StartJobRequest } from '../shared/state';
+import { DRIVER_URLS, type FixAction } from '../shared/troubleshoot';
 import pkg from '../../package.json';
 
 const SMOKE = process.argv.includes('--smoke');
@@ -89,6 +90,23 @@ function registerIpc(c: AppController, u: Updater): void {
   ipcMain.handle('device:reprovision', (_e, serial: string, reinstall?: boolean) => wrap(() => c.reprovision(serial, !!reinstall)));
   ipcMain.handle('device:fixOffline', () => wrap(() => c.fixOffline()));
   ipcMain.handle('device:reset', (_e, killOthers?: boolean) => wrap(() => c.resetConnection({ killOthers: !!killOthers })));
+  ipcMain.handle('fix:diagnose', () => wrap(() => c.troubleshoot()));
+  ipcMain.handle('fix:apply', (_e, a: FixAction) =>
+    wrap(async () => {
+      if (a.kind === 'openUrl') {
+        // 화면에서 넘어온 값이라 우리 안내 페이지만 연다
+        if (!a.url || !Object.values(DRIVER_URLS).includes(a.url)) throw new Error('열 수 없는 주소입니다');
+        await shell.openExternal(a.url);
+        return;
+      }
+      if (a.kind === 'restartApp') {
+        app.relaunch();
+        app.quit();
+        return;
+      }
+      await c.applyFix(a);
+    }),
+  );
   ipcMain.handle('diag:logs', (_e, serial: string | null) => wrap(() => c.getLogs(serial)));
   ipcMain.handle('diag:run', (_e, serial: string | null) => wrap(() => c.runDiagnostics(serial)));
   ipcMain.handle('job:start', (_e, req: StartJobRequest) => wrap(() => c.startJob(req)));
