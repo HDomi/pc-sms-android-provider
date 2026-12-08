@@ -27,7 +27,7 @@ export function MessageEditor({ template, onTemplate, sample }: Props) {
   };
 
   return (
-    <section className="panel">
+    <section className="panel fill">
       <h2>
         <span className="num">3</span> 문자 내용
         <span className="actions">

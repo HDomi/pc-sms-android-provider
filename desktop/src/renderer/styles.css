@@ -133,6 +133,10 @@ code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 
 .panel h2 .num { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; }
 .panel h2 .actions { margin-left: auto; display: flex; gap: 6px; font-weight: normal; }
 .panel.send { display: flex; flex-direction: column; min-height: 100%; }
+/* 받는 사람 · 문자 내용은 왼쪽 칸에 남는 높이를 나눠 채운다 */
+.panel.fill { flex: 1 0 auto; display: flex; flex-direction: column; }
+.panel.fill .chip-input { flex: 1 1 0; max-height: none; }
+.panel.fill textarea.message { flex: 1 1 0; resize: none; }
 
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
