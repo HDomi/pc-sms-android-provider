@@ -8,6 +8,7 @@ import { MessageEditor } from './components/MessageEditor';
 import { SendPanel } from './components/SendPanel';
 import { UpdateBadge } from './components/UpdateBadge';
 import { SettingsModal } from './components/SettingsModal';
+import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { applyTheme, loadTheme, type Theme } from './theme';
 import { BUILTIN_TEMPLATES, loadUserTemplates, saveUserTemplates, type MessageTemplate } from './templates';
 
@@ -29,6 +30,9 @@ export function App() {
   useEffect(() => applyTheme(theme), [theme]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  // 진단 창: undefined = 닫힘, null = adb · PC 전체, 문자열 = 그 폰
+  const [diagSerial, setDiagSerial] = useState<string | null | undefined>(undefined);
+  const closeDiag = useCallback(() => setDiagSerial(undefined), []);
   const [userTemplates, setUserTemplates] = useState<MessageTemplate[]>(loadUserTemplates);
   const changeUserTemplates = (list: MessageTemplate[]) => (setUserTemplates(list), saveUserTemplates(list));
 
@@ -70,9 +74,13 @@ export function App() {
         <h1>이호원의 시스템</h1>
         <span className="sub">USB로 연결한 안드로이드 폰으로 문자 일괄 전송</span>
         <div className="pills">
-          <span className={`pill ${state.adb.ok ? 'ok' : 'bad'}`} title={state.adb.path}>
+          <button
+            className={`pill pill-btn ${state.adb.ok ? 'ok' : 'bad'}`}
+            title={`${state.adb.path}\n누르면 adb 진단 로그를 봅니다`}
+            onClick={() => setDiagSerial(null)}
+          >
             adb{state.adb.ok ? '' : ' 없음'}
-          </span>
+          </button>
           <span className={`pill ${state.apk.available ? 'ok' : 'warn'}`}>
             폰 앱 {state.apk.available ? `v${state.apk.versionName ?? state.apk.versionCode ?? '?'}` : '미동봉'}
           </span>
@@ -110,6 +118,7 @@ export function App() {
             subId={subId}
             onSubId={setSubId}
             onNotice={setNotice}
+            onShowDiag={setDiagSerial}
           />
           <NumberInput
             recipients={recipients}
@@ -136,6 +145,8 @@ export function App() {
           />
         </div>
       </main>
+
+      {diagSerial !== undefined && <DiagnosticsModal state={state} serial={diagSerial} onClose={closeDiag} onNotice={setNotice} />}
 
       {settingsOpen && (
         <SettingsModal

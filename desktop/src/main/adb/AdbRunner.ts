@@ -12,12 +12,21 @@ export class AdbError extends Error {
   }
 }
 
+export interface AdbCommandResult extends AdbResult {
+  args: string[];
+  serial?: string;
+  ms: number;
+}
+
 /**
  * adb 실행 래퍼.
  * 다른 프로그램(안드로이드 스튜디오, 폰 관리 프로그램)의 adb 와 서로 서버를 죽이지 않도록
  * 전용 포트(ANDROID_ADB_SERVER_PORT)로 우리 adb 서버를 띄운다.
  */
 export class AdbRunner {
+  /** 모든 adb 명령이 끝날 때 불린다 (진단 로그용) */
+  onResult?: (r: AdbCommandResult) => void;
+
   constructor(
     public readonly adbPath: string,
     public readonly serverPort: number,
@@ -30,7 +39,8 @@ export class AdbRunner {
 
   run(args: string[], opts: { serial?: string; timeoutMs?: number } = {}): Promise<AdbResult> {
     const full = opts.serial ? ['-s', opts.serial, ...args] : args;
-    return new Promise((resolve) => {
+    const started = Date.now();
+    return new Promise<AdbResult>((resolve) => {
       execFile(
         this.adbPath,
         full,
@@ -40,6 +50,13 @@ export class AdbRunner {
           resolve({ code, stdout: String(stdout), stderr: String(stderr || (err && !stdout ? err.message : '')) });
         },
       );
+    }).then((r) => {
+      try {
+        this.onResult?.({ ...r, args, serial: opts.serial, ms: Date.now() - started });
+      } catch {
+        // 로그 실패가 명령 결과를 바꾸면 안 된다
+      }
+      return r;
     });
   }
 

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppState, IpcResult, StartJobRequest } from '../shared/state';
+import type { AppState, DiagLogs, IpcResult, StartJobRequest } from '../shared/state';
 
 // 화면(renderer)이 쓸 수 있는 기능은 이것뿐이다. Node · Electron 은 화면에 노출하지 않는다.
 const api = {
@@ -12,6 +12,8 @@ const api = {
   /** reinstall: 같은 버전이 깔려 있어도 폰 앱을 다시 설치한다 */
   reprovision: (serial: string, reinstall = false): Promise<IpcResult> => ipcRenderer.invoke('device:reprovision', serial, reinstall),
   fixOffline: (): Promise<IpcResult> => ipcRenderer.invoke('device:fixOffline'),
+  getLogs: (serial?: string | null): Promise<IpcResult<DiagLogs>> => ipcRenderer.invoke('diag:logs', serial ?? null),
+  runDiagnostics: (serial?: string | null): Promise<IpcResult<string>> => ipcRenderer.invoke('diag:run', serial ?? null),
   startJob: (req: StartJobRequest): Promise<IpcResult<string>> => ipcRenderer.invoke('job:start', req),
   pauseJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:pause'),
   resumeJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:resume'),

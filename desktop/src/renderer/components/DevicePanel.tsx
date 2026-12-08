@@ -12,9 +12,10 @@ interface Props {
   subId: number | undefined;
   onSubId: (id: number) => void;
   onNotice: (n: Notice) => void;
+  onShowDiag: (serial: string) => void;
 }
 
-export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, onNotice }: Props) {
+export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, onNotice, onShowDiag }: Props) {
   const isWin = state.platform === 'win32';
   const anyConnected = state.devices.some((d) => d.connected);
   // USB 로는 연결됐는데 폰 앱이 없거나 설치에 실패한 폰
@@ -75,6 +76,7 @@ export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, o
           selected={d.serial === selectedSerial}
           onSelect={() => onSelect(d.serial)}
           otherAdb={!!state.adb.otherServer}
+          onShowDiag={() => onShowDiag(d.serial)}
           subId={subId}
           onSubId={onSubId}
           onNotice={onNotice}
@@ -89,6 +91,7 @@ function DeviceCard({
   selected,
   onSelect,
   otherAdb,
+  onShowDiag,
   subId,
   onSubId,
   onNotice,
@@ -97,11 +100,13 @@ function DeviceCard({
   selected: boolean;
   onSelect: () => void;
   otherAdb: boolean;
+  onShowDiag: () => void;
   subId: number | undefined;
   onSubId: (id: number) => void;
   onNotice: (n: Notice) => void;
 }) {
   const name = d.info ? `${d.info.manufacturer} ${d.info.model}` : d.model ?? d.serial;
+  const hasError = STEP_ORDER.some((k) => d.steps[k].status === 'error');
   const visibleSteps = d.connected
     ? STEP_ORDER.filter((k) => d.steps[k].status === 'warn' || d.steps[k].status === 'error')
     : STEP_ORDER;
@@ -127,14 +132,17 @@ function DeviceCard({
         </div>
         <div className="device-badge">
           {d.adbState === 'unauthorized' ? (
-            <span className="pill warn">폰에서 허용 필요</span>
+            <StatusChip className="warn" label="폰에서 허용 필요" onClick={onShowDiag} />
           ) : d.adbState === 'offline' ? (
-            <span className="pill bad">오프라인</span>
+            <StatusChip className="bad" label="오프라인" onClick={onShowDiag} />
           ) : d.adbState !== 'device' ? (
-            <span className="pill bad">{d.adbState}</span>
+            <StatusChip className="bad" label={d.adbState || '확인 중'} onClick={onShowDiag} />
           ) : d.connected ? null : (
-            <span className="pill">준비 중</span>
+            <StatusChip className={hasError ? 'bad' : ''} label={hasError ? '준비 실패' : '준비 중'} onClick={onShowDiag} />
           )}
+          <button className="link" onClick={(e) => (e.stopPropagation(), onShowDiag())} title="이 폰의 연결 로그와 진단">
+            로그
+          </button>
           {d.adbState === 'device' && (
             <button className="link" onClick={(e) => (e.stopPropagation(), void reprovision())}>
               다시 연결
@@ -194,5 +202,14 @@ function DeviceCard({
         </div>
       )}
     </div>
+  );
+}
+
+/** 상태 칩. 누르면 진단 창(자세한 로그)을 연다. */
+function StatusChip({ className, label, onClick }: { className: string; label: string; onClick: () => void }) {
+  return (
+    <button className={`pill pill-btn ${className}`} onClick={(e) => (e.stopPropagation(), onClick())} title="누르면 자세한 로그를 봅니다">
+      {label}
+    </button>
   );
 }

@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createConnection } from 'node:net';
+import { arch, release } from 'node:os';
+import { DiagLog } from './DiagLog';
 import { randomBytes } from 'node:crypto';
 import { AdbRunner } from './adb/AdbRunner';
 import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
@@ -7,9 +9,10 @@ import { Provisioner, type ApkInfo } from './adb/Provisioner';
 import { WsServer } from './bridge/WsServer';
 import { JobManager } from './job/JobManager';
 import type { HelloMsg, PhoneToPc } from '../shared/protocol';
-import { STEP_ORDER, type AppState, type DeviceView, type StartJobRequest, type StepKey, type StepStatus } from '../shared/state';
+import { STEP_LABELS, STEP_ORDER, type AppState, type DiagLogs, type DeviceView, type StartJobRequest, type StepKey, type StepStatus } from '../shared/state';
 
 const CONNECT_TIMEOUT_MS = 20_000;
+const STATUS_TEXT: Record<StepStatus, string> = { pending: '대기', running: '진행 중', ok: '완료', warn: '경고', error: '실패' };
 /** offline 이 이만큼 이어지면 adb reconnect 로 다시 붙여 본다 */
 const OFFLINE_RETRY_MS = 4_000;
 const OFFLINE_MAX_RETRIES = 3;
@@ -47,6 +50,7 @@ function freshSteps(): DeviceView['steps'] {
  */
 export class AppController extends EventEmitter {
   readonly adb: AdbRunner;
+  readonly log = new DiagLog();
   readonly ws: WsServer;
   readonly jobs: JobManager;
   private watcher: DeviceWatcher;
@@ -58,6 +62,7 @@ export class AppController extends EventEmitter {
   constructor(private opts: ControllerOptions) {
     super();
     this.adb = new AdbRunner(opts.adbPath, opts.adbServerPort, opts.adbEnv);
+    this.adb.onResult = (r) => this.log.adbCommand(r);
     this.watcher = new DeviceWatcher(this.adb);
     this.ws = new WsServer(opts.bridgePort, (t) => this.tokens.get(t) ?? null);
     this.jobs = new JobManager((serial, msg) => this.ws.send(serial, msg));
@@ -70,6 +75,7 @@ export class AppController extends EventEmitter {
     this.ws.on('close', (serial: string) => this.onSessionClose(serial));
     this.watcher.on('devices', (list: AdbDevice[]) => this.onDevices(list));
     this.watcher.on('error', (e: Error) => {
+      this.log.add(null, 'error', `기기 감시(adb track-devices) 오류: ${e.message}`);
       this.adbState = { ...this.adbState, error: e.message };
       this.changed();
     });
@@ -81,6 +87,7 @@ export class AppController extends EventEmitter {
       this.bridgeState = { ...this.bridgeState, listening: true, error: undefined };
     } catch (e) {
       const err = e as NodeJS.ErrnoException;
+      this.log.add(null, 'error', `연결 서버(포트 ${this.opts.bridgePort}) 시작 실패: ${err.code ?? ''} ${err.message}`);
       this.bridgeState = {
         ...this.bridgeState,
         listening: false,
@@ -91,8 +98,10 @@ export class AppController extends EventEmitter {
       const version = await this.adb.version();
       await this.adb.startServer();
       this.adbState = { ...this.adbState, ok: true, version, error: undefined };
+      this.log.add(null, 'info', `adb 서버 시작 (포트 ${this.opts.adbServerPort}) · ${version} · ${this.opts.adbPath}`);
       this.watcher.start();
     } catch (e) {
+      this.log.add(null, 'error', `adb 실행 실패: ${(e as Error).message} · ${this.opts.adbPath}`);
       this.adbState = { ...this.adbState, ok: false, error: `adb 실행 실패: ${(e as Error).message}` };
     }
     this.changed();
@@ -134,6 +143,38 @@ export class AppController extends EventEmitter {
     void this.provision(serial, reinstall);
   }
 
+  getLogs(serial?: string | null): DiagLogs {
+    return this.log.get(serial);
+  }
+
+  /** 진단 창의 "진단 실행". adb 와 폰 상태를 직접 물어 본 결과를 글로 돌려준다. */
+  async runDiagnostics(serial?: string | null): Promise<string> {
+    const out = (r: { code: number; stdout: string; stderr: string }) => `${`${r.stdout}\n${r.stderr}`.trim() || '(출력 없음)'}\n(종료 코드 ${r.code})`;
+    const lines: string[] = [
+      `시각: ${new Date().toLocaleString()}`,
+      `PC: ${process.platform} ${release()} ${arch()}`,
+      `adb: ${this.opts.adbPath}`,
+    ];
+    lines.push('', '# adb version', out(await this.adb.run(['version'], { timeoutMs: 10_000 })));
+    lines.push('', '# adb devices -l', out(await this.adb.run(['devices', '-l'], { timeoutMs: 10_000 })));
+    lines.push('', '# 포트');
+    lines.push(`우리 adb 서버 ${this.opts.adbServerPort}: ${(await isPortListening(this.opts.adbServerPort)) ? '열림' : '닫힘'}`);
+    if (this.opts.adbServerPort !== DEFAULT_ADB_PORT) {
+      lines.push(`다른 adb 서버 ${DEFAULT_ADB_PORT}: ${(await this.detectOtherAdbServer()) ? '열림 (다른 프로그램의 adb 가 돌고 있음)' : '닫힘'}`);
+    }
+    lines.push(`연결 서버 ${this.opts.bridgePort}: ${this.bridgeState.listening ? '동작 중' : `멈춤 ${this.bridgeState.error ?? ''}`}`);
+    if (serial) {
+      const rec = this.devices.get(serial);
+      lines.push('', `# 기기 ${serial}`, `화면 상태: ${rec?.view.adbState ?? 'adb 목록에 없음'}`);
+      lines.push('', '# adb get-state', out(await this.adb.run(['get-state'], { serial, timeoutMs: 8_000 })));
+      if (rec?.view.adbState === 'device') {
+        lines.push('', '# 폰 정보', out(await this.adb.shell(serial, ['getprop', 'ro.product.manufacturer;', 'getprop', 'ro.product.model;', 'getprop', 'ro.build.version.release'], 10_000)));
+        lines.push('', '# adb reverse --list', out(await this.adb.run(['reverse', '--list'], { serial, timeoutMs: 8_000 })));
+      }
+    }
+    return lines.join('\n');
+  }
+
   startJob(req: StartJobRequest): string {
     const rec = this.devices.get(req.serial);
     if (!rec || !rec.view.connected) throw new Error('폰이 연결돼 있지 않습니다');
@@ -165,6 +206,10 @@ export class AppController extends EventEmitter {
         this.devices.set(d.serial, rec);
       }
       const wasReady = rec.view.adbState === 'device';
+      if (rec.view.adbState !== d.state) {
+        const extra = [d.model && `model:${d.model}`, d.product && `product:${d.product}`, d.transportId && `transport_id:${d.transportId}`].filter(Boolean).join(' ');
+        this.log.add(d.serial, d.state === 'device' ? 'info' : 'warn', `adb 상태: ${rec.view.adbState || '(처음 감지)'} → ${d.state}${extra ? ` · ${extra}` : ''}`);
+      }
       rec.view.adbState = d.state;
       if (d.model) rec.view.model = d.model;
       if (d.state === 'device' && !wasReady) void this.provision(d.serial);
@@ -185,6 +230,7 @@ export class AppController extends EventEmitter {
       if (rec.connectTimer) clearTimeout(rec.connectTimer);
       if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
       if (rec.token) this.tokens.delete(rec.token);
+      this.log.add(serial, 'warn', 'adb 목록에서 빠짐 (케이블이 빠졌거나 USB 연결이 끊김)');
       this.devices.delete(serial);
       // 케이블이 빠지면 WebSocket 도 곧 끊기지만, 표시는 바로 바꾼다.
       this.jobs.handleDisconnect(serial);
@@ -203,8 +249,12 @@ export class AppController extends EventEmitter {
       rec.offlineTimer = null;
       if (this.devices.get(serial) !== rec || rec.view.adbState !== 'offline') return;
       void this.detectOtherAdbServer();
-      if (rec.offlineRetries >= OFFLINE_MAX_RETRIES) return;
+      if (rec.offlineRetries >= OFFLINE_MAX_RETRIES) {
+        this.log.add(serial, 'error', `offline 이 계속돼 자동 재연결(${OFFLINE_MAX_RETRIES}번)을 멈춤. 케이블 · 포트 · 폰의 USB 디버깅 · 보안 프로그램을 확인하세요`);
+        return;
+      }
       rec.offlineRetries++;
+      this.log.add(serial, 'warn', `offline 이 ${OFFLINE_RETRY_MS / 1000}초 넘게 이어져 다시 연결 시도 (${rec.offlineRetries}/${OFFLINE_MAX_RETRIES})`);
       void this.adb.run(['reconnect', 'offline'], { timeoutMs: 10_000 }).then(() => {
         // 다시 붙은 뒤에도 offline 이면 다음 시도를 건다. track-devices 가 상태를 다시 알려 준다.
         if (this.devices.get(serial) === rec && rec.view.adbState === 'offline') this.scheduleOfflineRetry(serial);
@@ -216,6 +266,7 @@ export class AppController extends EventEmitter {
     if (this.opts.adbServerPort === DEFAULT_ADB_PORT) return false;
     const found = await isPortListening(DEFAULT_ADB_PORT);
     if (found !== !!this.adbState.otherServer) {
+      this.log.add(null, found ? 'warn' : 'info', found ? `다른 adb 서버가 포트 ${DEFAULT_ADB_PORT} 에서 돌고 있음` : `포트 ${DEFAULT_ADB_PORT} 의 다른 adb 서버 없음`);
       this.adbState = { ...this.adbState, otherServer: found };
       this.changed();
     }
@@ -227,7 +278,9 @@ export class AppController extends EventEmitter {
    * 다른 프로그램(에뮬레이터 등)의 폰 연결은 끊기므로 화면에서 먼저 알리고 누르게 한다.
    */
   async fixOffline(): Promise<void> {
+    this.log.add(null, 'info', '사용자가 offline 폰 다시 연결을 누름');
     if (await this.detectOtherAdbServer()) {
+      this.log.add(null, 'warn', `포트 ${DEFAULT_ADB_PORT} 의 다른 adb 서버를 끔`);
       await this.adb.killServerOnPort(DEFAULT_ADB_PORT);
       await new Promise((r) => setTimeout(r, 1000));
       await this.detectOtherAdbServer();
@@ -240,6 +293,11 @@ export class AppController extends EventEmitter {
   private setStep(serial: string, step: StepKey, status: StepStatus, detail?: string): void {
     const rec = this.devices.get(serial);
     if (!rec) return;
+    const prev = rec.view.steps[step];
+    if (prev.status !== status || prev.detail !== detail) {
+      const level = status === 'error' ? 'error' : status === 'warn' ? 'warn' : 'info';
+      this.log.add(serial, level, `[${STEP_LABELS[step]}] ${STATUS_TEXT[status]}${detail ? ` · ${detail}` : ''}`);
+    }
     rec.view.steps[step] = { status, detail };
     this.changed();
   }
@@ -285,6 +343,7 @@ export class AppController extends EventEmitter {
     if (rec.connectTimer) clearTimeout(rec.connectTimer);
     rec.connectTimer = null;
     rec.view.connected = true;
+    this.log.add(serial, 'info', `폰 앱 접속 · ${hello.device.manufacturer} ${hello.device.model} · Android ${hello.device.androidVersion} · 앱 v${hello.device.appVersionName}`);
     rec.view.info = hello.device;
     rec.view.sims = Array.isArray(hello.sims) ? hello.sims : [];
     rec.view.permissions = hello.permissions;
@@ -302,6 +361,7 @@ export class AppController extends EventEmitter {
   private onSessionClose(serial: string): void {
     const rec = this.devices.get(serial);
     if (rec) {
+      this.log.add(serial, 'warn', '폰 앱과의 연결이 끊김');
       rec.view.connected = false;
       if (rec.view.steps.connect.status === 'ok') rec.view.steps.connect = { status: 'running', detail: '연결이 끊겼습니다. 다시 접속을 기다리는 중' };
       void this.checkStillInstalled(serial);

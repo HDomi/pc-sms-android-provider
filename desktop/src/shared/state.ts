@@ -100,4 +100,16 @@ export interface StartJobRequest {
   subId?: number;
 }
 
+/** 진단 로그 한 줄 (오류 칩을 누르면 뜨는 창에서 보여 준다) */
+export interface LogEntry {
+  t: number;
+  level: 'info' | 'warn' | 'error';
+  msg: string;
+}
+
+export interface DiagLogs {
+  global: LogEntry[];
+  device: LogEntry[];
+}
+
 export type IpcResult<T = void> = { ok: true; value: T } | { ok: false; error: string };
