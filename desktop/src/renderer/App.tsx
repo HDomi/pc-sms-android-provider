@@ -63,9 +63,8 @@ export function App() {
         <span className="sub">USB로 연결한 안드로이드 폰으로 문자 일괄 전송</span>
         <div className="pills">
           <span className={`pill ${state.adb.ok ? 'ok' : 'bad'}`} title={state.adb.path}>
-            adb {state.adb.ok ? (state.adb.version?.replace(/^Android Debug Bridge version\s*/, 'v') ?? '') : '없음'}
+            adb{state.adb.ok ? '' : ' 없음'}
           </span>
-          <span className={`pill ${state.bridge.listening ? 'ok' : 'bad'}`}>연결 서버 :{state.bridge.port}</span>
           <span className={`pill ${state.apk.available ? 'ok' : 'warn'}`}>
             폰 앱 {state.apk.available ? `v${state.apk.versionName ?? state.apk.versionCode ?? '?'}` : '미동봉'}
           </span>
