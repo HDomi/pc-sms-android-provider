@@ -1,0 +1,144 @@
+# 태그(v1.2.3)를 push 하면 폰 앱(APK) · 맥 dmg(arm64, x64) · 윈도우 exe(설치형, 포터블)를 빌드해 GitHub 릴리즈에 올린다.
+#
+# 필요한 저장소 Secrets (Settings → Secrets and variables → Actions):
+#   ANDROID_KEYSTORE_BASE64    릴리즈 서명 키(.jks)를 base64 로 바꾼 값
+#   ANDROID_KEYSTORE_PASSWORD  키스토어 비밀번호
+#   ANDROID_KEY_ALIAS          키 별칭
+#   ANDROID_KEY_PASSWORD       키 비밀번호 (키스토어 비밀번호와 같으면 생략 가능)
+#
+# 절차: desktop/package.json 의 version 을 올려 커밋 → git tag v<version> → git push origin v<version>
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '다시 빌드해 올릴 태그 (예: v0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # 맥 러너 한 대에서 dmg 와 윈도우 exe(NSIS)를 모두 만든다 (exe 는 맥에서도 빌드된다).
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # electron-builder 가 OS별 Electron 을 따로 받는다
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false' # 코드 서명 인증서 없음
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: 태그와 버전 확인
+        run: |
+          VERSION=$(node -p "require('./desktop/package.json').version")
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::태그 $TAG 와 desktop/package.json 의 version($VERSION)이 다릅니다"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: 서명 키 준비
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 시크릿이 없습니다 (README 의 '서명 키' 참고)"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "SMS_BRIDGE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: 설치 · 타입 검사 · 테스트
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: 폰 앱(APK) 빌드 · 서명
+        working-directory: desktop
+        env:
+          SMS_BRIDGE_REQUIRE_SIGNING: '1'
+          SMS_BRIDGE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SMS_BRIDGE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SMS_BRIDGE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: npm run apk
+
+      - name: APK 서명 확인
+        run: |
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs desktop/resources/bridge.apk | tee "$RUNNER_TEMP/cert.txt"
+          if grep -q "CN=Android Debug" "$RUNNER_TEMP/cert.txt"; then
+            echo "::error::디버그 키로 서명됐습니다"
+            exit 1
+          fi
+
+      - name: 맥 dmg (arm64, x64)
+        working-directory: desktop
+        run: |
+          npm run platform-tools:mac
+          npm run dist:mac
+
+      - name: 윈도우 exe (x64 설치형, 포터블)
+        working-directory: desktop
+        run: |
+          npm run platform-tools:win
+          npm run dist:win
+
+      - name: GitHub 릴리즈에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp desktop/resources/bridge.apk "desktop/release/SMS-Bridge-Android-$VERSION.apk"
+          shopt -s nullglob
+          # latest.yml · *.exe.blockmap 은 윈도우 자동 업데이트(electron-updater)가 읽는다. 지우면 자동 업데이트가 멈춘다.
+          files=(desktop/release/*.dmg desktop/release/*.exe desktop/release/*.exe.blockmap desktop/release/latest.yml desktop/release/SMS-Bridge-Android-*.apk)
+          ls -la "${files[@]}"
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          ## 받을 파일
+
+          | PC | 파일 |
+          |---|---|
+          | 맥 (Apple Silicon M1~) | \`SMS-Bridge-$VERSION-arm64.dmg\` |
+          | 맥 (Intel) | \`SMS-Bridge-$VERSION-x64.dmg\` |
+          | 윈도우 (설치) | \`SMS-Bridge-Setup-$VERSION.exe\` |
+          | 윈도우 (설치 없이 실행) | \`SMS-Bridge-$VERSION-portable.exe\` |
+
+          폰 앱(APK)은 PC 앱 안에 들어 있어 폰을 USB로 연결하면 자동으로 설치 · 업데이트됩니다.
+          \`SMS-Bridge-Android-$VERSION.apk\` 는 직접 설치가 필요할 때만 씁니다.
+
+          이미 설치한 앱은 새 버전을 스스로 확인합니다. 윈도우 설치형은 상단의 "업데이트" 버튼 한 번으로 종료 → 설치 → 자동 재실행되고,
+          맥 · 포터블은 "설치 파일 열기"로 새 파일을 받아 바꿉니다.
+
+          코드 서명을 하지 않은 앱이라 처음 열 때 경고가 뜹니다.
+          맥: Finder 에서 앱을 우클릭 → 열기 / 윈도우: "추가 정보" → "실행"
+          NOTES
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --title "이호원의 시스템 $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --verify-tag
+          fi
