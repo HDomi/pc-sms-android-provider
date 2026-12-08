@@ -195,7 +195,8 @@ code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 
 .chip.more { padding: 0 10px; border: 1px dashed var(--accent-line); background: var(--panel); color: var(--accent); cursor: pointer; }
 .chip-draft { flex: 1; min-width: 220px; border: none; outline: none; font: inherit; font-size: 13px; height: 26px; padding: 0 4px; background: transparent; }
 textarea.message { min-height: 130px; }
-.summary { display: flex; gap: 12px; margin: 6px 0; font-size: 13px; }
+.summary { display: flex; align-items: center; gap: 12px; margin: 6px 0; font-size: 13px; }
+.summary .clear-btn { margin-left: auto; }
 .preview { margin-top: 8px; }
 .bubble { margin-top: 4px; background: var(--bubble); border-radius: 12px; padding: 10px 12px; white-space: pre-wrap; max-width: 360px; font-size: 13px; }
 

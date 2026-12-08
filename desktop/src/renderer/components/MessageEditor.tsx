@@ -90,6 +90,14 @@ export function MessageEditor({ template, onTemplate, sample }: Props) {
           {a.krBytes} / {KR_SMS_BYTES} byte
         </span>
         {a.segments > 1 && <span className="warn-text">{a.segments}통으로 나뉘어 전송</span>}
+        <button
+          className="danger small-btn clear-btn"
+          onClick={() => (onTemplate(''), ref.current?.focus())}
+          disabled={template.length === 0}
+          title="문자 내용을 모두 지웁니다"
+        >
+          전부 삭제
+        </button>
       </div>
       {a.krBytes > KR_SMS_BYTES && (
         <div className="callout warn small">
