@@ -70,8 +70,12 @@ export class DeviceWatcher extends EventEmitter {
   }
 
   private onData(chunk: string): void {
-    this.buf += chunk;
+    // 윈도우 adb 는 본문의 \n 을 \r\n 으로 내보내 길이 헤더보다 길어진다 → \r 를 빼야 프레임이 맞는다.
+    // 조각 경계에서 \r 과 \n 이 나뉘어도 버퍼 전체에 적용하므로 다음 조각에서 합쳐진다.
+    this.buf = (this.buf + chunk).replace(/\r\n/g, '\n');
     for (;;) {
+      // 프레임 사이에 남은 줄바꿈 · 공백은 버린다 (길이 헤더는 항상 16진수 4자리).
+      this.buf = this.buf.replace(/^\s+/, '');
       if (this.buf.length < 4) return;
       const len = parseInt(this.buf.slice(0, 4), 16);
       if (Number.isNaN(len)) {
