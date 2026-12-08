@@ -237,8 +237,24 @@ export class AppController extends EventEmitter {
     if (rec) {
       rec.view.connected = false;
       if (rec.view.steps.connect.status === 'ok') rec.view.steps.connect = { status: 'running', detail: '연결이 끊겼습니다. 다시 접속을 기다리는 중' };
+      void this.checkStillInstalled(serial);
     }
     this.jobs.handleDisconnect(serial);
     this.changed();
+  }
+
+  /** 연결이 끊긴 이유가 폰 앱 삭제면 설치 단계를 오류로 바꿔 화면에 '앱 다시 설치'가 뜨게 한다. */
+  private async checkStillInstalled(serial: string): Promise<void> {
+    const rec = this.devices.get(serial);
+    if (!rec || rec.provisioning || rec.view.adbState !== 'device') return;
+    try {
+      const p = new Provisioner(this.adb, serial, this.opts.apk, this.opts.bridgePort, rec.token ?? '', () => {});
+      const installed = await p.installedVersion();
+      if (installed == null && this.devices.get(serial) === rec && !rec.provisioning && !rec.view.connected) {
+        this.setStep(serial, 'install', 'error', '폰 앱이 설치돼 있지 않습니다');
+      }
+    } catch {
+      // 케이블이 빠지는 중이면 확인 실패는 무시한다
+    }
   }
 }

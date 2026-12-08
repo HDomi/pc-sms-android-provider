@@ -17,13 +17,29 @@ interface Props {
 export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, onNotice }: Props) {
   const isWin = state.platform === 'win32';
   const anyConnected = state.devices.some((d) => d.connected);
+  // USB 로는 연결됐는데 폰 앱이 없거나 설치에 실패한 폰
+  const needsInstall = state.devices.find((d) => d.adbState === 'device' && d.steps.install.status === 'error');
+  const reinstall = async (serial: string) => {
+    const r = await bridge().reprovision(serial);
+    if (!r.ok) onNotice({ kind: 'error', text: r.error });
+  };
   return (
     <section className="panel">
       <h2>
         <span className="num">1</span> 폰 연결
-        {anyConnected && (
+        {(needsInstall || anyConnected) && (
           <span className="actions">
-            <span className="pill ok">연결됨</span>
+            {needsInstall ? (
+              <button
+                className="pill bad pill-btn"
+                onClick={() => void reinstall(needsInstall.serial)}
+                title={`${needsInstall.steps.install.detail ?? ''}\n누르면 폰 앱을 다시 설치합니다`}
+              >
+                앱 다시 설치
+              </button>
+            ) : (
+              <span className="pill ok">연결됨</span>
+            )}
           </span>
         )}
       </h2>
