@@ -4,7 +4,7 @@ import { arch, release } from 'node:os';
 import { DiagLog } from './DiagLog';
 import { randomBytes } from 'node:crypto';
 import { AdbRunner } from './adb/AdbRunner';
-import { adbKeyInfo, adbServerLogPath, formatAdbKeyInfo, listAdbProcesses, tailFile } from './adb/adbHost';
+import { adbKeyInfo, adbServerLogPath, formatAdbKeyInfo, killPid, listAdbProcesses, listForeignAdbServers, tailFile, windowsUsbDiagnostics, type AdbServerProc } from './adb/adbHost';
 import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
 import { Provisioner, type ApkInfo } from './adb/Provisioner';
 import { WsServer } from './bridge/WsServer';
@@ -27,6 +27,15 @@ const AUTH_STATES = new Set(['unauthorized', 'authorizing']);
 const KICK_MEMORY_MS = 20_000;
 /** 다른 프로그램들이 쓰는 기본 adb 서버 포트 */
 const DEFAULT_ADB_PORT = 5037;
+/**
+ * 폰 앱과의 연결만 끊기고 USB(adb)는 살아 있을 때, 이만큼 기다려도 폰 앱이 다시 접속하지 않으면 터널 · 서비스를 다시 세운다.
+ * (PC 절전 · adb 서버 재시작 뒤 adb reverse 터널이 사라지면 폰 앱은 영영 PC 에 닿지 못한다)
+ */
+const SESSION_RECOVER_MS = 15_000;
+/** 한 번 꽂은 동안 위의 자동 복구 횟수 */
+const SESSION_RECOVER_MAX = 3;
+/** 준비된 폰이 없을 때 다른 adb 서버를 확인하는 간격 */
+const OTHER_ADB_CHECK_MS = 20_000;
 
 interface DeviceRec {
   view: DeviceView;
@@ -38,6 +47,9 @@ interface DeviceRec {
   offlineRetries: number;
   /** 이번에 꽂은 동안 unauthorized · authorizing 을 본 적 있음 = 폰의 허용을 기다리는 중. 자동 재연결을 하지 않는다. */
   authSeen: boolean;
+  /** 폰 앱 연결이 끊긴 뒤 자동 복구 타이머 · 횟수 */
+  recoverTimer: NodeJS.Timeout | null;
+  recoverCount: number;
 }
 
 export interface ControllerOptions {
@@ -79,6 +91,9 @@ export class AppController extends EventEmitter {
    */
   private knownModels = new Map<string, string>();
   private adbState: AppState['adb'];
+  private resetting = false;
+  private otherServerDesc = '';
+  private otherCheckTimer: NodeJS.Timeout | null = null;
   private bridgeState: AppState['bridge'];
 
   constructor(private opts: ControllerOptions) {
@@ -116,6 +131,19 @@ export class AppController extends EventEmitter {
         error: err.code === 'EADDRINUSE' ? `포트 ${this.opts.bridgePort} 를 다른 프로그램이 쓰고 있습니다 (이호원의 시스템이 이미 켜져 있는지 확인)` : err.message,
       };
     }
+    await this.startAdb();
+    this.changed();
+    // 다른 adb 서버가 폰을 먼저 잡으면 우리 쪽엔 offline 조차 안 뜨고 아예 안 보인다.
+    // 그래서 준비된 폰이 없는 동안은 주기적으로 확인해 화면에 알린다.
+    void this.detectOtherAdbServer();
+    this.otherCheckTimer = setInterval(() => {
+      const ready = [...this.devices.values()].some((d) => d.view.adbState === 'device');
+      if (!ready && !this.resetting) void this.detectOtherAdbServer();
+    }, OTHER_ADB_CHECK_MS);
+  }
+
+  /** adb 서버를 띄우고 기기 감시를 시작한다. 처음 켤 때와 "연결 초기화" 때 쓴다. */
+  private async startAdb(): Promise<boolean> {
     try {
       const version = await this.adb.version();
       await this.adb.startServer();
@@ -123,19 +151,69 @@ export class AppController extends EventEmitter {
       this.log.add(null, 'info', `adb 서버 시작 (포트 ${this.opts.adbServerPort}) · ${version} · ${this.opts.adbPath}`);
       this.logAdbKey();
       this.watcher.start();
+      return true;
     } catch (e) {
-      this.log.add(null, 'error', `adb 실행 실패: ${(e as Error).message} · ${this.opts.adbPath}`);
-      this.adbState = { ...this.adbState, ok: false, error: `adb 실행 실패: ${(e as Error).message}` };
+      const msg = (e as Error).message;
+      // 윈도우는 Hyper-V · WSL · Docker 가 포트 묶음을 예약해 두면 그 포트에 서버를 못 연다.
+      const hint =
+        this.platform === 'win32'
+          ? ` · 백신이 adb.exe 를 막았거나, 포트 ${this.opts.adbServerPort} 가 윈도우 예약 포트일 수 있습니다 (명령 창: netsh int ipv4 show excludedportrange tcp)`
+          : '';
+      this.log.add(null, 'error', `adb 실행 실패: ${msg} · ${this.opts.adbPath}`);
+      this.adbState = { ...this.adbState, ok: false, error: `adb 실행 실패: ${msg}${hint}` };
+      return false;
     }
-    this.changed();
   }
 
-  async shutdown(): Promise<void> {
+  /**
+   * 화면의 "연결 초기화". 폰 연결을 모두 끊고, 우리 adb 서버(필요하면 다른 프로그램의 adb 서버도)를 내렸다가
+   * 다시 띄워 처음 꽂은 것처럼 모든 폰을 다시 준비한다.
+   * PC 절전 뒤 adb 가 먹통일 때, offline 이 안 풀릴 때, 처음 켤 때 adb 가 실패했을 때 쓴다.
+   */
+  async resetConnection(opts: { killOthers?: boolean } = {}): Promise<void> {
+    if (this.resetting) return;
+    const j = this.jobs.current;
+    if (j && (j.state === 'running' || j.state === 'starting')) throw new Error('문자를 보내는 중에는 연결을 초기화할 수 없습니다. 일시정지한 뒤 눌러 주세요');
+    this.resetting = true;
+    this.adbState = { ...this.adbState, resetting: true };
+    this.changed();
+    this.log.add(null, 'warn', `사용자가 연결 초기화를 누름${opts.killOthers ? ' (다른 adb 서버도 끔)' : ''}`);
     try {
       this.watcher.stop();
       for (const [serial, rec] of this.devices) {
-        if (rec.connectTimer) clearTimeout(rec.connectTimer);
-        if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
+        this.clearTimers(rec);
+        this.ws.closeSession(serial);
+        if (rec.view.adbState === 'device') await Provisioner.cleanup(this.adb, serial, this.opts.bridgePort);
+        this.jobs.handleDisconnect(serial);
+      }
+      this.devices.clear();
+      this.tokens.clear();
+      this.kicked.clear();
+      this.changed();
+      await this.adb.killServer().catch(() => undefined);
+      if (opts.killOthers) await this.killForeignAdbServers();
+      // 우리 서버가 kill-server 에 응답하지 않을 만큼 굳어 있으면 프로세스를 직접 끝낸다.
+      const stuck = (await listForeignAdbServers(-1, this.platform).catch(() => [] as AdbServerProc[])).filter((s) => s.port === this.opts.adbServerPort);
+      for (const s of stuck) {
+        this.log.add(null, 'warn', `응답 없는 우리 adb 서버를 강제 종료 (PID ${s.pid})`);
+        await killPid(s.pid, this.platform);
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+      if (await this.startAdb()) this.log.add(null, 'info', '연결 초기화 완료. 폰을 다시 찾는 중');
+      await this.detectOtherAdbServer();
+    } finally {
+      this.resetting = false;
+      this.adbState = { ...this.adbState, resetting: false };
+      this.changed();
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    if (this.otherCheckTimer) clearInterval(this.otherCheckTimer);
+    try {
+      this.watcher.stop();
+      for (const [serial, rec] of this.devices) {
+        this.clearTimers(rec);
         this.ws.closeSession(serial);
         if (rec.view.adbState === 'device') await Provisioner.cleanup(this.adb, serial, this.opts.bridgePort);
       }
@@ -187,12 +265,11 @@ export class AppController extends EventEmitter {
     lines.push('', '# adb devices -l', out(await this.adb.run(['devices', '-l'], { timeoutMs: 10_000 })));
     lines.push('', '# 포트');
     lines.push(`우리 adb 서버 ${this.opts.adbServerPort}: ${(await isPortListening(this.opts.adbServerPort)) ? '열림' : '닫힘'}`);
-    if (this.opts.adbServerPort !== DEFAULT_ADB_PORT) {
-      lines.push(`다른 adb 서버 ${DEFAULT_ADB_PORT}: ${(await this.detectOtherAdbServer()) ? '열림 (다른 프로그램의 adb 가 돌고 있음)' : '닫힘'}`);
-    }
+    lines.push(`다른 adb 서버: ${(await this.detectOtherAdbServer()) ? `있음 · ${this.otherServerDesc} (폰을 서로 잡으려 해 offline 이 될 수 있음)` : '없음'}`);
     lines.push(`연결 서버 ${this.opts.bridgePort}: ${this.bridgeState.listening ? '동작 중' : `멈춤 ${this.bridgeState.error ?? ''}`}`);
     lines.push('', '# adb 키 (폰의 "USB 디버깅 허용"이 기억하는 이 PC 의 키)', formatAdbKeyInfo(adbKeyInfo()));
     lines.push('', '# adb 프로세스', await listAdbProcesses());
+    if (this.platform === 'win32') lines.push('', '# 윈도우 USB 장치 · 드라이버', await windowsUsbDiagnostics());
     if (serial) {
       const rec = this.devices.get(serial);
       lines.push(
@@ -221,6 +298,10 @@ export class AppController extends EventEmitter {
 
   // ---- 내부 ----
 
+  private get platform(): NodeJS.Platform {
+    return (this.opts.platform ?? process.platform) as NodeJS.Platform;
+  }
+
   private changed(): void {
     this.emit('change');
   }
@@ -240,6 +321,8 @@ export class AppController extends EventEmitter {
           offlineTimer: null,
           offlineRetries: 0,
           authSeen: false,
+          recoverTimer: null,
+          recoverCount: 0,
         };
         const k = this.kicked.get(d.serial);
         if (k && Date.now() - k.at < KICK_MEMORY_MS) {
@@ -273,14 +356,14 @@ export class AppController extends EventEmitter {
         rec.offlineRetries = 0;
       }
       rec.view.authPending = rec.authSeen && d.state !== 'device';
+      if (d.state !== 'offline') rec.view.offlineGaveUp = false;
       if (d.state === 'offline' && !rec.authSeen) this.scheduleOfflineRetry(d.serial);
       else this.clearOfflineTimer(rec);
     }
     for (const serial of [...this.devices.keys()]) {
       if (seen.has(serial)) continue;
       const rec = this.devices.get(serial)!;
-      if (rec.connectTimer) clearTimeout(rec.connectTimer);
-      if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
+      this.clearTimers(rec);
       if (rec.token) this.tokens.delete(rec.token);
       const k = this.kicked.get(serial);
       this.log.add(serial, 'warn', k && Date.now() - k.at < KICK_MEMORY_MS ? 'adb 목록에서 잠깐 빠짐 (다시 연결하는 중)' : 'adb 목록에서 빠짐 (케이블이 빠졌거나 USB 연결이 끊김)');
@@ -305,6 +388,8 @@ export class AppController extends EventEmitter {
       void this.detectOtherAdbServer();
       if (rec.offlineRetries >= OFFLINE_MAX_RETRIES) {
         this.log.add(serial, 'error', `offline 이 계속돼 자동 재연결(${OFFLINE_MAX_RETRIES}번)을 멈춤. 케이블 · 포트 · 폰의 USB 디버깅 · 보안 프로그램을 확인하세요`);
+        rec.view.offlineGaveUp = true;
+        this.changed();
         return;
       }
       rec.offlineRetries++;
@@ -333,15 +418,41 @@ export class AppController extends EventEmitter {
     if (r.code !== 0) this.log.add(serial, 'warn', `adb reconnect 실패: ${`${r.stderr} ${r.stdout}`.trim() || `종료 코드 ${r.code}`}`);
   }
 
+  /**
+   * 우리 포트가 아닌 adb 서버가 떠 있는지. 프로세스 목록으로 찾고(5037 이 아닌 포트 · 다른 프로그램의 adb 도),
+   * 목록에 없어도 기본 포트 5037 이 열려 있으면 있다고 본다.
+   */
   private async detectOtherAdbServer(): Promise<boolean> {
-    if (this.opts.adbServerPort === DEFAULT_ADB_PORT) return false;
-    const found = await isPortListening(DEFAULT_ADB_PORT);
-    if (found !== !!this.adbState.otherServer) {
-      this.log.add(null, found ? 'warn' : 'info', found ? `다른 adb 서버가 포트 ${DEFAULT_ADB_PORT} 에서 돌고 있음` : `포트 ${DEFAULT_ADB_PORT} 의 다른 adb 서버 없음`);
-      this.adbState = { ...this.adbState, otherServer: found };
+    let others = await listForeignAdbServers(this.opts.adbServerPort, this.platform).catch(() => [] as AdbServerProc[]);
+    if (others.length === 0 && this.opts.adbServerPort !== DEFAULT_ADB_PORT && (await isPortListening(DEFAULT_ADB_PORT))) {
+      others = [{ pid: 0, exe: '', port: DEFAULT_ADB_PORT }];
+    }
+    const found = others.length > 0;
+    const desc = others.map((s) => `포트 ${s.port}${s.exe ? ` · ${s.exe}` : ''}${s.pid ? ` (PID ${s.pid})` : ''}`).join(', ');
+    if (found !== !!this.adbState.otherServer || desc !== this.otherServerDesc) {
+      this.log.add(null, found ? 'warn' : 'info', found ? `다른 adb 서버가 돌고 있음: ${desc}` : '다른 adb 서버 없음');
+      this.otherServerDesc = desc;
+      this.adbState = { ...this.adbState, otherServer: found, otherServerDetail: found ? desc : undefined };
       this.changed();
     }
     return found;
+  }
+
+  /** 다른 adb 서버를 모두 내린다: kill-server 로 먼저 부탁하고, 안 내려가면 프로세스를 끝낸다. */
+  private async killForeignAdbServers(): Promise<void> {
+    const others = await listForeignAdbServers(this.opts.adbServerPort, this.platform).catch(() => [] as AdbServerProc[]);
+    const ports = new Set([DEFAULT_ADB_PORT, ...others.map((s) => s.port)]);
+    ports.delete(this.opts.adbServerPort);
+    for (const port of ports) {
+      this.log.add(null, 'warn', `포트 ${port} 의 다른 adb 서버를 끔`);
+      await this.adb.killServerOnPort(port);
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+    const left = await listForeignAdbServers(this.opts.adbServerPort, this.platform).catch(() => [] as AdbServerProc[]);
+    for (const s of left) {
+      this.log.add(null, 'warn', `kill-server 로 안 내려간 adb 서버를 강제 종료: ${s.exe} (PID ${s.pid}, 포트 ${s.port})`);
+      await killPid(s.pid, this.platform);
+    }
   }
 
   /**
@@ -351,15 +462,14 @@ export class AppController extends EventEmitter {
   async fixOffline(): Promise<void> {
     this.log.add(null, 'info', '사용자가 offline 폰 다시 연결을 누름');
     if (await this.detectOtherAdbServer()) {
-      this.log.add(null, 'warn', `포트 ${DEFAULT_ADB_PORT} 의 다른 adb 서버를 끔`);
-      await this.adb.killServerOnPort(DEFAULT_ADB_PORT);
-      await new Promise((r) => setTimeout(r, 1000));
+      await this.killForeignAdbServers();
       await this.detectOtherAdbServer();
     }
     // 사용자가 누른 것이니 횟수를 다시 센다. 허용 대기(unauthorized) 폰은 끊으면 허용 창이 닫히므로 건드리지 않는다.
     const targets = [...this.devices].filter(([, rec]) => rec.view.adbState === 'offline');
     for (const [, rec] of targets) {
       rec.offlineRetries = 0;
+      rec.view.offlineGaveUp = false;
       this.clearOfflineTimer(rec);
     }
     await Promise.all(targets.map(([serial]) => this.reconnectDevice(serial)));
@@ -432,6 +542,9 @@ export class AppController extends EventEmitter {
     }
     if (rec.connectTimer) clearTimeout(rec.connectTimer);
     rec.connectTimer = null;
+    if (rec.recoverTimer) clearTimeout(rec.recoverTimer);
+    rec.recoverTimer = null;
+    rec.recoverCount = 0;
     rec.view.connected = true;
     this.log.add(serial, 'info', `폰 앱 접속 · ${hello.device.manufacturer} ${hello.device.model} · Android ${hello.device.androidVersion} · 앱 v${hello.device.appVersionName}`);
     rec.view.info = hello.device;
@@ -456,9 +569,40 @@ export class AppController extends EventEmitter {
       rec.view.connected = false;
       if (rec.view.steps.connect.status === 'ok') rec.view.steps.connect = { status: 'running', detail: '연결이 끊겼습니다. 다시 접속을 기다리는 중' };
       void this.checkStillInstalled(serial);
+      this.scheduleSessionRecover(serial);
     }
     this.jobs.handleDisconnect(serial);
     this.changed();
+  }
+
+  /**
+   * 폰 앱이 스스로 다시 접속하지 못하면(터널이 사라짐 · 서비스가 죽음) 터널과 서비스를 다시 세운다.
+   * 폰 앱이 지워진 경우(설치 단계 오류)는 사용자가 "앱 다시 설치"를 눌러야 하므로 건드리지 않는다.
+   */
+  private scheduleSessionRecover(serial: string): void {
+    const rec = this.devices.get(serial);
+    if (!rec || rec.recoverTimer) return;
+    rec.recoverTimer = setTimeout(() => {
+      rec.recoverTimer = null;
+      if (this.devices.get(serial) !== rec || rec.view.connected || rec.provisioning || rec.view.adbState !== 'device') return;
+      if (rec.view.steps.install.status === 'error' || this.resetting) return;
+      if (rec.recoverCount >= SESSION_RECOVER_MAX) {
+        this.setStep(serial, 'connect', 'error', '폰 앱이 다시 접속하지 않습니다. "연결 초기화"를 누르거나 케이블을 다시 꽂아 주세요');
+        return;
+      }
+      rec.recoverCount++;
+      this.log.add(serial, 'warn', `폰 앱이 ${SESSION_RECOVER_MS / 1000}초 넘게 다시 접속하지 않아 터널 · 서비스를 다시 세움 (${rec.recoverCount}/${SESSION_RECOVER_MAX})`);
+      void this.provision(serial).then(() => {
+        if (this.devices.get(serial) === rec && !rec.view.connected) this.scheduleSessionRecover(serial);
+      });
+    }, SESSION_RECOVER_MS);
+  }
+
+  private clearTimers(rec: DeviceRec): void {
+    if (rec.connectTimer) clearTimeout(rec.connectTimer);
+    if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
+    if (rec.recoverTimer) clearTimeout(rec.recoverTimer);
+    rec.connectTimer = rec.offlineTimer = rec.recoverTimer = null;
   }
 
   /** 연결이 끊긴 이유가 폰 앱 삭제면 설치 단계를 오류로 바꿔 화면에 '앱 다시 설치'가 뜨게 한다. */

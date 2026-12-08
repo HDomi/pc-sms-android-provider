@@ -27,6 +27,8 @@ export interface DeviceView {
    * 윈도우에서는 허용 대기 중에 unauthorized ↔ offline 을 오가므로, offline 이어도 이 값이 true 면 허용 안내를 보여 준다.
    */
   authPending?: boolean;
+  /** offline 자동 재연결을 다 써서 멈춤. 화면은 "다시 붙여 보는 중" 대신 직접 할 일(연결 초기화 · 케이블)을 안내한다. */
+  offlineGaveUp?: boolean;
   model?: string;
   steps: Record<StepKey, StepView>;
   /** 폰 앱이 hello 를 보내 연결된 상태 */
@@ -91,7 +93,8 @@ export interface AppState {
   platform: string;
   update: UpdateView;
   /** otherServer: 다른 프로그램의 adb 서버(5037)가 떠 있음. 윈도우에서는 폰을 서로 잡으려 해 offline 이 된다. */
-  adb: { path: string; ok: boolean; version?: string; error?: string; serverPort: number; otherServer?: boolean };
+  /** otherServerDetail: 그 서버들의 포트 · 실행 파일. resetting: "연결 초기화" 진행 중 */
+  adb: { path: string; ok: boolean; version?: string; error?: string; serverPort: number; otherServer?: boolean; otherServerDetail?: string; resetting?: boolean };
   bridge: { port: number; listening: boolean; error?: string };
   apk: { available: boolean; versionCode?: number; versionName?: string };
   devices: DeviceView[];

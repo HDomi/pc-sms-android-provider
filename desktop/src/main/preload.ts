@@ -12,6 +12,8 @@ const api = {
   /** reinstall: 같은 버전이 깔려 있어도 폰 앱을 다시 설치한다 */
   reprovision: (serial: string, reinstall = false): Promise<IpcResult> => ipcRenderer.invoke('device:reprovision', serial, reinstall),
   fixOffline: (): Promise<IpcResult> => ipcRenderer.invoke('device:fixOffline'),
+  /** 연결 초기화: 폰 연결을 모두 끊고 adb 서버를 다시 띄워 처음부터 준비. killOthers 면 다른 프로그램의 adb 서버도 끈다 */
+  resetConnection: (killOthers = false): Promise<IpcResult> => ipcRenderer.invoke('device:reset', killOthers),
   getLogs: (serial?: string | null): Promise<IpcResult<DiagLogs>> => ipcRenderer.invoke('diag:logs', serial ?? null),
   runDiagnostics: (serial?: string | null): Promise<IpcResult<string>> => ipcRenderer.invoke('diag:run', serial ?? null),
   startJob: (req: StartJobRequest): Promise<IpcResult<string>> => ipcRenderer.invoke('job:start', req),

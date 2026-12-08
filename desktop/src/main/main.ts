@@ -88,6 +88,7 @@ function registerIpc(c: AppController, u: Updater): void {
   );
   ipcMain.handle('device:reprovision', (_e, serial: string, reinstall?: boolean) => wrap(() => c.reprovision(serial, !!reinstall)));
   ipcMain.handle('device:fixOffline', () => wrap(() => c.fixOffline()));
+  ipcMain.handle('device:reset', (_e, killOthers?: boolean) => wrap(() => c.resetConnection({ killOthers: !!killOthers })));
   ipcMain.handle('diag:logs', (_e, serial: string | null) => wrap(() => c.getLogs(serial)));
   ipcMain.handle('diag:run', (_e, serial: string | null) => wrap(() => c.runDiagnostics(serial)));
   ipcMain.handle('job:start', (_e, req: StartJobRequest) => wrap(() => c.startJob(req)));

@@ -5,6 +5,30 @@ import type { Notice } from '../App';
 
 const ICON: Record<StepStatus, string> = { pending: '○', running: '◌', ok: '●', warn: '▲', error: '✕' };
 
+/**
+ * "연결 초기화": 폰 연결을 모두 끊고 adb 를 다시 띄워 처음부터 준비한다.
+ * 다른 프로그램의 adb 가 떠 있으면 그것도 끌지 따로 묻는다 (그 프로그램의 폰 연결이 끊기므로).
+ */
+export async function resetConnection(state: AppState, onNotice: (n: Notice) => void): Promise<void> {
+  if (!window.confirm('폰 연결을 모두 끊고 처음부터 다시 연결합니다.\n\n폰이 안 잡히거나 오프라인 · 연결 끊김이 풀리지 않을 때 쓰세요.')) return;
+  const killOthers =
+    !!state.adb.otherServer &&
+    window.confirm(
+      `다른 프로그램의 adb 도 끌까요?\n${state.adb.otherServerDetail ?? ''}\n\n윈도우에서는 adb 가 둘 이상 돌면 폰을 서로 잡으려 해 오프라인이 됩니다. 에뮬레이터 · 안드로이드 스튜디오 · 미러링 프로그램의 폰 연결은 끊깁니다.`,
+    );
+  const r = await bridge().resetConnection(killOthers);
+  if (!r.ok) onNotice({ kind: 'error', text: r.error });
+  else onNotice({ kind: 'info', text: '연결을 초기화했습니다. 폰을 다시 찾는 중입니다' });
+}
+
+function ResetButton({ state, onNotice, label = '연결 초기화' }: { state: AppState; onNotice: (n: Notice) => void; label?: string }) {
+  return (
+    <button className="small-btn" disabled={!!state.adb.resetting} onClick={(e) => (e.stopPropagation(), void resetConnection(state, onNotice))}>
+      {state.adb.resetting ? '초기화 중…' : label}
+    </button>
+  );
+}
+
 interface Props {
   state: AppState;
   selectedSerial: string | null;
@@ -49,6 +73,9 @@ export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, o
         <div className="callout error">
           adb를 실행할 수 없습니다. {state.adb.error}
           <div className="muted small">경로: {state.adb.path}</div>
+          <div className="offline-actions">
+            <ResetButton state={state} onNotice={onNotice} label="다시 시도" />
+          </div>
         </div>
       )}
       {state.bridge.error && <div className="callout error">{state.bridge.error}</div>}
@@ -66,6 +93,13 @@ export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, o
               폰을 꽂아도 여기 안 나오면 USB 드라이버가 필요합니다 (삼성: Samsung USB Driver, 픽셀: Google USB Driver).
             </p>
           )}
+          {state.adb.otherServer && (
+            <p className="small bad-text">다른 프로그램의 adb가 돌고 있어 폰을 가로챌 수 있습니다: {state.adb.otherServerDetail}</p>
+          )}
+          <div className="offline-actions">
+            <span className="muted small">드라이버도 있고 허용도 눌렀는데 안 나오면</span>
+            <ResetButton state={state} onNotice={onNotice} />
+          </div>
         </div>
       )}
 
@@ -76,6 +110,7 @@ export function DevicePanel({ state, selectedSerial, onSelect, subId, onSubId, o
           selected={d.serial === selectedSerial}
           onSelect={() => onSelect(d.serial)}
           otherAdb={!!state.adb.otherServer}
+          state={state}
           onShowDiag={() => onShowDiag(d.serial)}
           subId={subId}
           onSubId={onSubId}
@@ -91,6 +126,7 @@ function DeviceCard({
   selected,
   onSelect,
   otherAdb,
+  state,
   onShowDiag,
   subId,
   onSubId,
@@ -100,6 +136,7 @@ function DeviceCard({
   selected: boolean;
   onSelect: () => void;
   otherAdb: boolean;
+  state: AppState;
   onShowDiag: () => void;
   subId: number | undefined;
   onSubId: (id: number) => void;
@@ -170,6 +207,17 @@ function DeviceCard({
           {otherAdb ? (
             <>
               다른 프로그램의 adb(에뮬레이터 · 안드로이드 스튜디오 · 미러링 프로그램 등)가 이 폰을 잡고 있어 연결되지 않습니다. 그 프로그램을 끄거나 아래 버튼을 눌러 주세요.
+              {state.adb.otherServerDetail && <div className="muted small">{state.adb.otherServerDetail}</div>}
+            </>
+          ) : d.offlineGaveUp ? (
+            <>
+              자동으로 다시 붙여 봤지만 오프라인이 풀리지 않습니다. 아래 순서로 해 보세요.
+              <ol className="small">
+                <li>"연결 초기화" 누르기</li>
+                <li>케이블을 뺐다 다시 꽂기 (허브 말고 PC 본체 포트 · 데이터 전송되는 케이블)</li>
+                <li>폰 개발자 옵션에서 USB 디버깅 껐다 켜기</li>
+                {isWinPlatform(state) && <li>PC가 절전 뒤 깨어났다면: 제어판 → 전원 옵션 → USB 선택적 일시 중단 "사용 안 함"</li>}
+              </ol>
             </>
           ) : (
             <>
@@ -180,6 +228,7 @@ function DeviceCard({
             <button className="small-btn" onClick={() => void fixOffline()}>
               {otherAdb ? '다른 adb 끄고 다시 연결' : '다시 연결'}
             </button>
+            <ResetButton state={state} onNotice={onNotice} />
           </div>
         </div>
       )}
@@ -212,6 +261,10 @@ function DeviceCard({
       )}
     </div>
   );
+}
+
+function isWinPlatform(state: AppState): boolean {
+  return state.platform === 'win32';
 }
 
 /** 상태 칩. 누르면 진단 창(자세한 로그)을 연다. */

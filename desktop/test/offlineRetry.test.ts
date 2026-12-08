@@ -6,6 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppController } from '../src/main/AppController';
 import type { AdbDevice } from '../src/main/adb/DeviceWatcher';
 
+// 이 PC 의 실제 프로세스 목록을 읽거나 프로세스를 끄지 않게 막는다.
+vi.mock('../src/main/adb/adbHost', async (orig) => ({
+  ...(await orig<typeof import('../src/main/adb/adbHost')>()),
+  listForeignAdbServers: async () => [],
+  killPid: async () => {},
+}));
+
 const SERIAL = 'R3CX60M8HRX';
 
 function controller() {
@@ -100,5 +107,86 @@ describe('offline 자동 재연결', () => {
     ]);
     await c.fixOffline();
     expect(reconnects()).toEqual([{ args: ['reconnect'], serial: SERIAL }]);
+  });
+});
+
+describe('연결 복구 · 초기화', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('자동 재연결 3번을 다 쓰면 offlineGaveUp 으로 알리고, offline 이 풀리면 지운다', async () => {
+    const { feed, view } = controller();
+    feed([{ serial: SERIAL, state: 'offline' }]);
+    for (let i = 0; i < 5; i++) {
+      await advance(10_500);
+      feed([{ serial: SERIAL, state: 'offline' }]);
+    }
+    expect(view()?.offlineGaveUp).toBe(true);
+    feed([{ serial: SERIAL, state: 'device' }]);
+    expect(view()?.offlineGaveUp).toBe(false);
+  });
+
+  it('USB 는 살아 있는데 폰 앱이 다시 접속하지 않으면 터널 · 서비스를 다시 세운다 (최대 3번)', async () => {
+    const { c, feed } = controller();
+    const anyC = c as any;
+    // 폰 앱은 설치돼 있다
+    c.adb.run = vi.fn(async () => ({ code: 0, stdout: 'versionCode=5 minSdk=26', stderr: '' })) as any;
+    let provisions = 0;
+    anyC.provision = async () => {
+      provisions++;
+    };
+    feed([{ serial: SERIAL, state: 'device' }]);
+    expect(provisions).toBe(1); // 처음 꽂을 때
+    anyC.onSessionClose(SERIAL);
+    await advance(14_000);
+    expect(provisions).toBe(1); // 폰 앱이 스스로 다시 붙을 시간을 준다
+    await advance(2_000);
+    expect(provisions).toBe(2);
+    await advance(60_000);
+    expect(provisions).toBe(4);
+    expect(c.getState().devices[0].steps.connect.status).toBe('error');
+  });
+
+  it('폰 앱이 다시 접속하면 자동 복구를 멈춘다', async () => {
+    const { c, feed } = controller();
+    const anyC = c as any;
+    c.adb.run = vi.fn(async () => ({ code: 0, stdout: 'versionCode=5', stderr: '' })) as any;
+    let provisions = 0;
+    anyC.provision = async () => {
+      provisions++;
+    };
+    anyC.jobs.handleHello = () => {};
+    feed([{ serial: SERIAL, state: 'device' }]);
+    anyC.onSessionClose(SERIAL);
+    await advance(5_000);
+    anyC.onSession(SERIAL, { device: { manufacturer: 'samsung', model: 'SM-F971N', androidVersion: '12', appVersionName: '0.3.0' }, sims: [] });
+    await advance(60_000);
+    expect(provisions).toBe(1);
+  });
+
+  it('연결 초기화는 기기를 비우고 adb 서버를 내렸다 다시 띄운다', async () => {
+    const { c, feed } = controller();
+    const anyC = c as any;
+    const order: string[] = [];
+    c.adb.run = vi.fn(async (args: string[]) => (order.push(args.join(' ')), { code: 0, stdout: '', stderr: '' })) as any;
+    c.adb.killServer = vi.fn(async () => (order.push('kill-server'), { code: 0, stdout: '', stderr: '' })) as any;
+    anyC.startAdb = vi.fn(async () => (order.push('start'), true));
+    anyC.watcher = { stop: () => order.push('watch-stop'), start: () => order.push('watch-start') };
+    feed([{ serial: SERIAL, state: 'device' }]);
+    const p = c.resetConnection();
+    await advance(20_000);
+    await p;
+    expect(c.getState().devices).toHaveLength(0);
+    expect(order.indexOf('watch-stop')).toBeLessThan(order.indexOf('kill-server'));
+    expect(order.indexOf('kill-server')).toBeLessThan(order.indexOf('start'));
+    expect(order).toContain(`reverse --remove tcp:0`);
+    expect(c.getState().adb.resetting).toBe(false);
+  });
+
+  it('문자를 보내는 중에는 초기화하지 않는다', async () => {
+    const { c } = controller();
+    (c.jobs as any).job = { state: 'running', serial: SERIAL };
+    Object.defineProperty(c.jobs, 'current', { get: () => ({ state: 'running' }) });
+    await expect(c.resetConnection()).rejects.toThrow('보내는 중');
   });
 });

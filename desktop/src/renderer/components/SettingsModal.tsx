@@ -4,6 +4,7 @@ import { bridge } from '../api';
 import type { Notice } from '../App';
 import { BUILTIN_TEMPLATES, newTemplateId, type MessageTemplate } from '../templates';
 import { checkForUpdate, installUpdate } from './UpdateBadge';
+import { resetConnection } from './DevicePanel';
 
 interface Props {
   state: AppState;
@@ -168,6 +169,17 @@ function PhoneAppSection({ state, jobRunning, onNotice }: { state: AppState; job
   return (
     <section className="settings-section">
       <h3>폰 앱</h3>
+      <div className="settings-row">
+        <div>
+          <div>연결 초기화</div>
+          <div className="muted small">폰이 안 잡히거나 오프라인 · 연결 끊김이 풀리지 않으면, 연결을 모두 끊고 adb 를 다시 띄워 처음부터 연결합니다.</div>
+        </div>
+        <div className="settings-actions">
+          <button onClick={() => void resetConnection(state, onNotice)} disabled={jobRunning || !!state.adb.resetting} title={jobRunning ? '문자를 보내는 중에는 초기화할 수 없습니다' : undefined}>
+            {state.adb.resetting ? '초기화 중…' : '연결 초기화'}
+          </button>
+        </div>
+      </div>
       <p className="muted small">폰 앱이 이상하게 동작하면 다시 설치해 보세요. 설치할 버전: {bundled ?? '없음'}</p>
       {phones.length === 0 ? (
         <div className="muted small">USB로 연결된 폰이 없습니다.</div>
