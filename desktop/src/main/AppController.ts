@@ -126,15 +126,20 @@ export class AppController extends EventEmitter {
   }
 
   async shutdown(): Promise<void> {
-    this.watcher.stop();
-    for (const [serial, rec] of this.devices) {
-      if (rec.connectTimer) clearTimeout(rec.connectTimer);
-      if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
-      this.ws.closeSession(serial);
-      if (rec.view.adbState === 'device') await Provisioner.cleanup(this.adb, serial, this.opts.bridgePort);
+    try {
+      this.watcher.stop();
+      for (const [serial, rec] of this.devices) {
+        if (rec.connectTimer) clearTimeout(rec.connectTimer);
+        if (rec.offlineTimer) clearTimeout(rec.offlineTimer);
+        this.ws.closeSession(serial);
+        if (rec.view.adbState === 'device') await Provisioner.cleanup(this.adb, serial, this.opts.bridgePort);
+      }
+      await this.ws.close();
+    } finally {
+      // 정리 중 오류가 나도, start-server 가 시간 초과로 실패했어도 서버는 떠 있을 수 있으니 항상 내린다.
+      // 남은 adb 서버는 설치 폴더의 adb.exe 를 쥐고 있어 윈도우에서 삭제 · 재설치를 막는다 (build/installer.nsh 참고).
+      await this.adb.killServer().catch(() => undefined);
     }
-    await this.ws.close();
-    if (this.adbState.ok) await this.adb.killServer();
   }
 
   getState(): Omit<AppState, 'update'> {
