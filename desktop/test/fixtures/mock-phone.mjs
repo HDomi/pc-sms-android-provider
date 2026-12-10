@@ -42,7 +42,7 @@ ws.on('open', () =>
       { subId: 1, slot: 0, carrier: 'SKT', displayName: 'SIM1' },
       { subId: 2, slot: 1, carrier: 'KT', displayName: 'SIM2' },
     ],
-    permissions: { sendSms: true, readPhoneState: true, postNotifications: true },
+    permissions: { sendSms: true, readPhoneState: true, postNotifications: true, readSms: true },
     job: null,
   }),
 );
@@ -72,6 +72,29 @@ ws.on('message', (raw) => {
         send({ type: 'item.status', jobId: job.jobId, itemId: i.id, status: 'cancelled' });
       }
       return setState('cancelled');
+    case 'history.query': {
+      // 01011112222: 입금 완료 문자를 받음 · 01033334444: 보낸 문자만 · 나머지: 기록 없음
+      const now = Date.now();
+      const book = {
+        '01011112222': [
+          { at: now - 1000, dir: 'in', kind: 'mms', body: '감사합니다~' },
+          { at: now - 5000, dir: 'in', kind: 'sms', body: '홍길동 입금 완료했습니다' },
+          { at: now - 9000, dir: 'out', kind: 'mms', body: '입금 안내드립니다' },
+        ],
+        '01033334444': [{ at: now - 3000, dir: 'out', kind: 'sms', body: '입금 안내드립니다' }],
+      };
+      const items = m.numbers.map((number) => {
+        const msgs = (book[number] ?? []).filter((x) => !m.sinceMs || x.at >= m.sinceMs);
+        const inbound = msgs.filter((x) => x.dir === 'in').length;
+        return { number, total: msgs.length, inbound, outbound: msgs.length - inbound, lastAt: msgs[0]?.at, messages: msgs };
+      });
+      return send({
+        type: 'history.result',
+        reqId: m.reqId,
+        sources: { sms: { state: 'ok', count: 2 }, mms: { state: 'ok', count: 2 }, rcs: { state: 'unavailable', count: 0, detail: 'no im provider' } },
+        items,
+      });
+    }
     case 'session.close':
       return process.exit(0);
   }

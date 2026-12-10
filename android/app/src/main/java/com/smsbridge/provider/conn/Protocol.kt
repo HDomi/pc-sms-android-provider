@@ -1,5 +1,6 @@
 package com.smsbridge.provider.conn
 
+import com.smsbridge.provider.sms.SmsHistory
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -31,7 +32,7 @@ object Protocol {
 
     data class Sim(val subId: Int, val slot: Int, val carrier: String, val displayName: String)
 
-    data class Permissions(val sendSms: Boolean, val readPhoneState: Boolean, val postNotifications: Boolean)
+    data class Permissions(val sendSms: Boolean, val readPhoneState: Boolean, val postNotifications: Boolean, val readSms: Boolean)
 
     data class StartItem(val id: String, val number: String, val text: String)
 
@@ -44,6 +45,7 @@ object Protocol {
         data class JobCancel(val jobId: String) : Command()
         data object SessionClose : Command()
         data class Ping(val t: Long) : Command()
+        data class HistoryQuery(val reqId: String, val numbers: List<String>, val sinceMs: Long, val perNumber: Int) : Command()
         data class Error(val code: String, val message: String) : Command()
         data class Unknown(val type: String) : Command()
     }
@@ -70,6 +72,15 @@ object Protocol {
             "job.cancel" -> Command.JobCancel(o.getString("jobId"))
             "session.close" -> Command.SessionClose
             "ping" -> Command.Ping(o.optLong("t"))
+            "history.query" -> {
+                val arr = o.getJSONArray("numbers")
+                Command.HistoryQuery(
+                    reqId = o.getString("reqId"),
+                    numbers = (0 until arr.length()).map { arr.getString(it) },
+                    sinceMs = o.optLong("sinceMs", 0L).coerceAtLeast(0L),
+                    perNumber = o.optInt("perNumber", 5),
+                )
+            }
             "error" -> Command.Error(o.optString("code"), o.optString("message"))
             else -> Command.Unknown(type)
         }
@@ -113,7 +124,8 @@ object Protocol {
             JSONObject()
                 .put("sendSms", permissions.sendSms)
                 .put("readPhoneState", permissions.readPhoneState)
-                .put("postNotifications", permissions.postNotifications),
+                .put("postNotifications", permissions.postNotifications)
+                .put("readSms", permissions.readSms),
         )
         .put("job", job ?: JSONObject.NULL)
         .toString()
@@ -139,6 +151,24 @@ object Protocol {
             .put("failed", failed)
             .put("total", total)
             .toString()
+
+    fun historyResult(reqId: String, r: SmsHistory.Result): String {
+        val sources = JSONObject()
+        r.sources.forEach { (name, s) ->
+            sources.put(name, JSONObject().put("state", s.state).put("count", s.count).apply { if (s.detail != null) put("detail", s.detail) })
+        }
+        val items = JSONArray()
+        r.items.forEach { a ->
+            val msgs = JSONArray()
+            a.latest().forEach { m -> msgs.put(JSONObject().put("at", m.at).put("dir", m.dir).put("kind", m.kind).put("body", m.body)) }
+            items.put(
+                JSONObject().put("number", a.number).put("total", a.total).put("inbound", a.inbound).put("outbound", a.outbound)
+                    .apply { if (a.lastAt > 0) put("lastAt", a.lastAt) }
+                    .put("messages", msgs),
+            )
+        }
+        return JSONObject().put("type", "history.result").put("reqId", reqId).put("sources", sources).put("items", items).toString()
+    }
 
     fun pong(t: Long): String = JSONObject().put("type", "pong").put("t", t).toString()
 

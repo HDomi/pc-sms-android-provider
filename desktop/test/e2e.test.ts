@@ -65,6 +65,7 @@ describe.skipIf(process.platform === 'win32')('e2e (fake adb + mock phone)', () 
     expect(log).toContain('-s FAKE001 install -r -g ' + APK);
     expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.SEND_SMS');
     expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.POST_NOTIFICATIONS'); // sdk 34
+    expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.READ_SMS');
     expect(log).toContain('shell settings put global sms_outgoing_check_max_count 100000');
     expect(log).toContain('shell dumpsys deviceidle whitelist +com.smsbridge.provider');
     expect(log).toContain(`reverse tcp:${PORT} tcp:${PORT}`);
@@ -113,6 +114,27 @@ describe.skipIf(process.platform === 'win32')('e2e (fake adb + mock phone)', () 
     expect(job.counts.cancelled).toBeGreaterThan(0);
     expect(job.counts.pending).toBe(0);
     expect(job.counts.sent + job.counts.failed + job.counts.cancelled).toBe(40);
+  });
+
+  it('문자 기록 확인: 번호별 기록과 저장소 상태를 받아 3색으로 나눈다', async () => {
+    const { classifyAll } = await import('../src/shared/history');
+    const numbers = ['010-1111-2222', '01033334444', '01055556666'];
+    const r = await c.queryHistory('FAKE001', numbers, 0);
+    expect(r.sources.rcs.state).toBe('unavailable');
+    expect(r.items.map((i) => i.number)).toEqual(['01011112222', '01033334444', '01055556666']);
+    const marks = classifyAll(['01011112222', '01033334444', '01055556666'], r);
+    expect(marks.get('01011112222')?.mark).toBe('deposit');
+    expect(marks.get('01011112222')?.hit?.body).toBe('홍길동 입금 완료했습니다');
+    expect(marks.get('01033334444')?.mark).toBe('talked');
+    expect(marks.get('01055556666')?.mark).toBe('none');
+  });
+
+  it('폰에서 대화 열기: 화면을 깨우고 SENDTO smsto:번호 를 연다', async () => {
+    await c.openConversation('FAKE001', '010-3333-4444');
+    const log = fs.readFileSync(LOG, 'utf8');
+    expect(log).toContain('shell input keyevent KEYCODE_WAKEUP');
+    expect(log).toContain('shell am start -a android.intent.action.SENDTO -d smsto:01033334444');
+    await expect(c.openConversation('FAKE001', '아무거나')).rejects.toThrow('번호 형식');
   });
 
   it('모르는 토큰으로는 접속할 수 없다', async () => {

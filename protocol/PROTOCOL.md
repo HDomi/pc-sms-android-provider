@@ -41,10 +41,11 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 | `item.status` | `jobId`, `itemId`, `status`, `error?`, `parts?` | 번호 하나의 상태가 바뀔 때 |
 | `job.state` | `jobId`, `state`, `sent`, `failed`, `total` | 작업 상태가 바뀔 때 (시작 · 일시정지 · 재개 · 취소 · 완료) |
 | `pong` | `t` | `ping` 응답 |
+| `history.result` | `reqId`, `sources`, `items` | `history.query` 응답 (5절) |
 
 - `device`: `{ manufacturer, model, androidVersion, sdkInt, appVersionCode, appVersionName }`
 - `sims`: `[{ subId, slot, carrier, displayName }]` (READ_PHONE_STATE 가 없으면 빈 배열)
-- `permissions`: `{ sendSms, readPhoneState, postNotifications }` (boolean)
+- `permissions`: `{ sendSms, readPhoneState, postNotifications, readSms? }` (boolean. `readSms` 가 없으면 문자 기록 조회를 모르는 옛 폰 앱)
 - `job`: `{ jobId, state, intervalMs, items: [{ id, number, status, error? }] }`
 - `status`: `queued` | `sending` | `sent` | `failed` | `cancelled`
 - `state`: `running` | `paused` | `cancelled` | `done`
@@ -61,6 +62,7 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 | `job.cancel` | `jobId` | 남은 건을 `cancelled` 로 바꾸고 끝냄 |
 | `session.close` | – | PC 앱 종료. 폰 서비스가 스스로 멈춤 |
 | `ping` | `t` | 10초마다. 30초 동안 아무 메시지가 없으면 양쪽 모두 끊긴 것으로 본다 |
+| `history.query` | `reqId`, `numbers`, `sinceMs`, `perNumber?` | 번호별 문자 기록 조회 (5절) |
 
 ### 양방향
 
@@ -76,3 +78,21 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 - **발송 간격:** 폰은 한 건의 전송 결과(모든 분할 조각의 결과)를 받은 뒤 `intervalMs` 만큼 쉬고 다음 건을 보낸다.
 - **분할:** 폰은 `SmsManager.divideMessage` 로 나눠 `sendMultipartTextMessage` 로 보낸다. 조각 하나라도 실패하면 그 번호는 `failed`. 조각 수는 `item.status.parts` 로 알려 준다.
 - **시간 초과:** 전송 결과가 60초 안에 안 오면 그 번호는 `failed(timeout)`.
+
+## 5. 문자 기록 조회 (`history.query` → `history.result`)
+
+입금 완료 안내처럼 "이 번호와 문자를 주고받은 적이 있는지"를 보내기 전에 확인하는 기능이다.
+판정(입금 문구가 있는지 등)은 PC 가 한다. 폰은 기록만 모아서 돌려준다.
+
+- `history.query`: `numbers` 는 PC 가 정규화한 번호(`01012345678`). `sinceMs` 이후(밀리초, 0 이면 전체)의 기록만 본다.
+  `perNumber`(기본 5, 최대 20)는 번호마다 돌려줄 최근 문자 수다.
+- `history.result`:
+  - `sources`: `{ sms, mms, rcs }` 각각 `{ state, count, detail? }`
+    - `state`: `ok` | `no_permission` | `unavailable`(이 폰에 그 저장소가 없음) | `error`
+    - `sms` = 일반 문자, `mms` = 장문(LMS) · 사진 문자, `rcs` = 채팅+ (삼성 `content://im/chat`)
+    - `count`: 그 저장소에서 기간 안에 읽은 문자 수. `rcs.detail` 에는 읽은 칸 이름을 적어 실기기 확인에 쓴다
+  - `items`: 요청한 번호마다 하나 `{ number, total, inbound, outbound, lastAt?, messages: [{ at, dir, kind, body }] }`
+    - `dir`: `in`(받음) | `out`(보냄), `kind`: `sms` | `mms` | `rcs`, `messages` 는 최신순
+- 폰 앱은 읽기 권한(READ_SMS)만 쓴다. 기본 문자 앱이 아니어도 읽을 수 있고, PC 가 adb 로 권한을 준다.
+- 조회는 발송 큐와 다른 스레드에서 돈다. 발송 중에도 조회할 수 있다.
+- 옛 폰 앱은 `history.query` 를 모르는 메시지로 무시한다. PC 는 60초 안에 답이 없으면 실패로 본다.

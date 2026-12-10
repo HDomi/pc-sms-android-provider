@@ -18,9 +18,11 @@ import com.smsbridge.provider.conn.Protocol
 import com.smsbridge.provider.data.JobStore
 import com.smsbridge.provider.sim.SimSelector
 import com.smsbridge.provider.sms.SmsQueue
+import com.smsbridge.provider.sms.SmsHistory
 import com.smsbridge.provider.sms.SmsSender
 import com.smsbridge.provider.ui.StatusActivity
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -140,6 +142,7 @@ class BridgeService : Service() {
                 sendSms = granted(Manifest.permission.SEND_SMS),
                 readPhoneState = granted(Manifest.permission.READ_PHONE_STATE),
                 postNotifications = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS),
+                readSms = granted(Manifest.permission.READ_SMS),
             ),
             job = queue.snapshot(),
         )
@@ -165,6 +168,13 @@ class BridgeService : Service() {
             is Protocol.Command.JobResume -> queue.resume(cmd.jobId)
             is Protocol.Command.JobCancel -> queue.cancel(cmd.jobId)
             is Protocol.Command.Ping -> client.send(Protocol.pong(cmd.t))
+            is Protocol.Command.HistoryQuery -> {
+                // 기록이 많으면 몇 초 걸린다. 발송 큐 · ping 을 막지 않게 bridge 스레드 밖에서 읽는다.
+                scope.launch(Dispatchers.IO) {
+                    val r = SmsHistory(this@BridgeService).query(cmd.numbers, cmd.sinceMs, cmd.perNumber)
+                    client.send(Protocol.historyResult(cmd.reqId, r))
+                }
+            }
             is Protocol.Command.SessionClose -> {
                 client.stop()
                 stopSelf()

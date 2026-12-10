@@ -137,6 +137,7 @@ export function App() {
             invalid={invalid}
             onChange={(r, i) => (setRecipients(r), setInvalid(i))}
             onNotice={setNotice}
+            device={selected}
           />
           <MessageEditor
             template={template}

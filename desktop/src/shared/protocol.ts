@@ -27,6 +27,8 @@ export interface PhonePermissions {
   sendSms: boolean;
   readPhoneState: boolean;
   postNotifications: boolean;
+  /** 문자 기록 읽기. 없으면(undefined) 문자 기록 조회를 모르는 옛 폰 앱 */
+  readSms?: boolean;
 }
 
 export interface PhoneJobSnapshot {
@@ -64,6 +66,36 @@ export interface JobStateMsg {
 }
 export interface PongMsg { type: 'pong'; t: number }
 
+// ---- 문자 기록 조회 (PROTOCOL.md 5절) ----
+export type HistorySourceKey = 'sms' | 'mms' | 'rcs';
+export type HistorySourceState = 'ok' | 'no_permission' | 'unavailable' | 'error';
+export interface HistorySource {
+  state: HistorySourceState;
+  count: number;
+  detail?: string;
+}
+export interface HistoryMessage {
+  at: number;
+  dir: 'in' | 'out';
+  kind: HistorySourceKey;
+  body: string;
+}
+export interface HistoryItem {
+  number: string;
+  total: number;
+  inbound: number;
+  outbound: number;
+  lastAt?: number;
+  /** 최신순 */
+  messages: HistoryMessage[];
+}
+export interface HistoryResultMsg {
+  type: 'history.result';
+  reqId: string;
+  sources: Record<HistorySourceKey, HistorySource>;
+  items: HistoryItem[];
+}
+
 // PC → 폰
 export interface WelcomeMsg { type: 'welcome'; protocol: number }
 export interface JobStartMsg {
@@ -76,13 +108,21 @@ export interface JobStartMsg {
 export interface JobControlMsg { type: 'job.pause' | 'job.resume' | 'job.cancel'; jobId: string }
 export interface SessionCloseMsg { type: 'session.close' }
 export interface PingMsg { type: 'ping'; t: number }
+export interface HistoryQueryMsg {
+  type: 'history.query';
+  reqId: string;
+  numbers: string[];
+  /** 이 시각(밀리초) 이후 기록만. 0 이면 전체 */
+  sinceMs: number;
+  perNumber?: number;
+}
 
 // 양방향
 export type ErrorCode = 'bad_token' | 'bad_protocol' | 'job_busy' | 'job_unknown' | 'bad_request';
 export interface ErrorMsg { type: 'error'; code: ErrorCode | string; message: string; jobId?: string }
 
-export type PhoneToPc = HelloMsg | ItemStatusMsg | JobStateMsg | PongMsg | ErrorMsg;
-export type PcToPhone = WelcomeMsg | JobStartMsg | JobControlMsg | SessionCloseMsg | PingMsg | ErrorMsg;
+export type PhoneToPc = HelloMsg | ItemStatusMsg | JobStateMsg | PongMsg | HistoryResultMsg | ErrorMsg;
+export type PcToPhone = WelcomeMsg | JobStartMsg | JobControlMsg | SessionCloseMsg | PingMsg | HistoryQueryMsg | ErrorMsg;
 
 /** 폰이 보낸 error 코드를 사람이 읽는 말로 바꾼다. */
 export function describeSendError(code?: string): string {

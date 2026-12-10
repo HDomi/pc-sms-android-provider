@@ -23,10 +23,14 @@ import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
 import { Provisioner, type ApkInfo } from './adb/Provisioner';
 import { WsServer } from './bridge/WsServer';
 import { JobManager } from './job/JobManager';
-import type { HelloMsg, PhoneToPc } from '../shared/protocol';
+import type { HelloMsg, HistoryResultMsg, PhoneToPc } from '../shared/protocol';
+import { normalizeNumber } from '../shared/phone';
+import { PER_NUMBER } from '../shared/history';
 import { STEP_LABELS, STEP_ORDER, type AppState, type DiagLogs, type DeviceView, type StartJobRequest, type StepKey, type StepStatus } from '../shared/state';
 
 const CONNECT_TIMEOUT_MS = 20_000;
+/** 문자 기록 조회 응답을 기다리는 시간. 기록이 아주 많은 폰도 이 안에 끝난다 */
+const HISTORY_TIMEOUT_MS = 60_000;
 const STATUS_TEXT: Record<StepStatus, string> = { pending: '대기', running: '진행 중', ok: '완료', warn: '경고', error: '실패' };
 /**
  * offline 이 이만큼 이어지면 그 폰만 adb reconnect 로 다시 붙여 본다.
@@ -109,6 +113,8 @@ export class AppController extends EventEmitter {
   private otherServerDesc = '';
   private otherCheckTimer: NodeJS.Timeout | null = null;
   private bridgeState: AppState['bridge'];
+  /** 문자 기록 조회 요청 id → 응답 대기 */
+  private historyWaits = new Map<string, { serial: string; resolve: (r: HistoryResultMsg) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
 
   constructor(private opts: ControllerOptions) {
     super();
@@ -122,7 +128,10 @@ export class AppController extends EventEmitter {
 
     this.jobs.on('change', () => this.changed());
     this.ws.on('session', (serial: string, hello: HelloMsg) => this.onSession(serial, hello));
-    this.ws.on('message', (serial: string, msg: PhoneToPc) => this.jobs.handleMessage(serial, msg));
+    this.ws.on('message', (serial: string, msg: PhoneToPc) => {
+      if (msg.type === 'history.result') this.onHistoryResult(serial, msg);
+      else this.jobs.handleMessage(serial, msg);
+    });
     this.ws.on('close', (serial: string) => this.onSessionClose(serial));
     this.watcher.on('devices', (list: AdbDevice[]) => this.onDevices(list));
     this.watcher.on('error', (e: Error) => {
@@ -224,6 +233,7 @@ export class AppController extends EventEmitter {
 
   async shutdown(): Promise<void> {
     if (this.otherCheckTimer) clearInterval(this.otherCheckTimer);
+    for (const serial of new Set([...this.historyWaits.values()].map((w) => w.serial))) this.failHistoryWaits(serial);
     try {
       this.watcher.stop();
       for (const [serial, rec] of this.devices) {
@@ -312,6 +322,74 @@ export class AppController extends EventEmitter {
   private requireSerial(a: FixAction): string {
     if (!a.serial || !this.devices.has(a.serial)) throw new Error('폰이 연결돼 있지 않습니다. 다시 확인을 눌러 주세요');
     return a.serial;
+  }
+
+  /**
+   * 문자 기록 확인. 폰이 번호별 최근 문자(일반 · 장문 · 채팅+)를 모아 돌려준다. 판정(3색)은 화면이 shared/history.ts 로 한다.
+   * @param sinceMs 이 시각 이후 기록만. 0 이면 전체
+   */
+  queryHistory(serial: string, numbers: string[], sinceMs: number): Promise<HistoryResultMsg> {
+    const rec = this.devices.get(serial);
+    if (!rec || !rec.view.connected || !this.ws.isConnected(serial)) return Promise.reject(new Error('폰이 연결돼 있지 않습니다'));
+    const perms = rec.view.permissions;
+    if (perms && perms.readSms === undefined) {
+      return Promise.reject(new Error('폰 앱이 옛 버전이라 문자 기록을 읽을 수 없습니다. 설정 → "폰 앱 다시 설치"를 눌러 주세요'));
+    }
+    if (perms && perms.readSms === false) {
+      return Promise.reject(new Error('폰 앱에 문자 읽기 권한이 없습니다. 폰 칸의 "다시 연결"을 누르거나 폰에 뜬 권한 창에서 허용해 주세요'));
+    }
+    const list = [...new Set(numbers.map((n) => normalizeNumber(n)).filter((n): n is string => !!n))];
+    if (list.length === 0) return Promise.reject(new Error('확인할 번호가 없습니다'));
+    const reqId = randomBytes(8).toString('hex');
+    this.log.add(serial, 'info', `문자 기록 확인 요청 · ${list.length}명 · ${sinceMs ? new Date(sinceMs).toLocaleDateString() + ' 이후' : '전체 기간'}`);
+    return new Promise<HistoryResultMsg>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.historyWaits.delete(reqId);
+        reject(new Error('폰이 60초 안에 답하지 않았습니다. 폰 앱이 옛 버전이면 설정 → "폰 앱 다시 설치"를 눌러 주세요'));
+      }, HISTORY_TIMEOUT_MS);
+      this.historyWaits.set(reqId, { serial, resolve, reject, timer });
+      if (!this.ws.send(serial, { type: 'history.query', reqId, numbers: list, sinceMs, perNumber: PER_NUMBER })) {
+        clearTimeout(timer);
+        this.historyWaits.delete(reqId);
+        reject(new Error('폰으로 요청을 보내지 못했습니다'));
+      }
+    });
+  }
+
+  private onHistoryResult(serial: string, msg: HistoryResultMsg): void {
+    const w = this.historyWaits.get(msg.reqId);
+    if (!w || w.serial !== serial) return;
+    clearTimeout(w.timer);
+    this.historyWaits.delete(msg.reqId);
+    const src = Object.entries(msg.sources ?? {})
+      .map(([k, v]) => `${k}=${v.state}(${v.count})${v.detail ? ` ${v.detail}` : ''}`)
+      .join(' · ');
+    this.log.add(serial, 'info', `문자 기록 확인 결과 · ${msg.items?.length ?? 0}명 · ${src}`);
+    w.resolve(msg);
+  }
+
+  /** 폰이 끊기면 그 폰에 걸린 조회는 바로 실패로 끝낸다 */
+  private failHistoryWaits(serial: string): void {
+    for (const [id, w] of this.historyWaits) {
+      if (w.serial !== serial) continue;
+      clearTimeout(w.timer);
+      this.historyWaits.delete(id);
+      w.reject(new Error('조회 중 폰 연결이 끊겼습니다'));
+    }
+  }
+
+  /** 폰의 기본 문자 앱에서 그 번호와의 대화를 연다 (화면을 깨운 뒤 SENDTO smsto:번호) */
+  async openConversation(serial: string, number: string): Promise<void> {
+    const rec = this.devices.get(serial);
+    if (!rec || rec.view.adbState !== 'device') throw new Error('폰이 연결돼 있지 않습니다');
+    const n = normalizeNumber(number);
+    if (!n) throw new Error('번호 형식이 아닙니다');
+    await this.adb.shell(serial, ['input', 'keyevent', 'KEYCODE_WAKEUP'], 10_000).catch(() => undefined);
+    const r = await this.adb.shell(serial, ['am', 'start', '-a', 'android.intent.action.SENDTO', '-d', `smsto:${n}`], 15_000);
+    if (r.code !== 0 || /Error|Exception/i.test(r.stdout + r.stderr)) {
+      throw new Error('폰에서 문자 앱을 열지 못했습니다. 폰 잠금을 풀고 다시 눌러 주세요');
+    }
+    this.log.add(serial, 'info', `폰 문자 앱에서 대화 열기 · ${n}`);
   }
 
   getLogs(serial?: string | null): DiagLogs {
@@ -638,6 +716,7 @@ export class AppController extends EventEmitter {
       this.scheduleSessionRecover(serial);
     }
     this.jobs.handleDisconnect(serial);
+    this.failHistoryWaits(serial);
     this.changed();
   }
 

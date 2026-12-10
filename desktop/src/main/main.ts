@@ -109,6 +109,10 @@ function registerIpc(c: AppController, u: Updater): void {
   );
   ipcMain.handle('diag:logs', (_e, serial: string | null) => wrap(() => c.getLogs(serial)));
   ipcMain.handle('diag:run', (_e, serial: string | null) => wrap(() => c.runDiagnostics(serial)));
+  ipcMain.handle('history:query', (_e, serial: string, numbers: string[], sinceMs: number) =>
+    wrap(() => c.queryHistory(String(serial), Array.isArray(numbers) ? numbers.map(String) : [], Number(sinceMs) || 0)),
+  );
+  ipcMain.handle('history:open', (_e, serial: string, number: string) => wrap(() => c.openConversation(String(serial), String(number))));
   ipcMain.handle('job:start', (_e, req: StartJobRequest) => wrap(() => c.startJob(req)));
   ipcMain.handle('job:pause', () => wrap(() => c.jobs.pause()));
   ipcMain.handle('job:resume', () => wrap(() => c.jobs.resume()));

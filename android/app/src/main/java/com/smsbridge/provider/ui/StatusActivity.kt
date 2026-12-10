@@ -127,7 +127,7 @@ class StatusActivity : Activity() {
     }
 
     private fun neededPermissions(): List<String> {
-        val all = mutableListOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE)
+        val all = mutableListOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_SMS)
         if (Build.VERSION.SDK_INT >= 33) all += Manifest.permission.POST_NOTIFICATIONS
         return all.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     }
