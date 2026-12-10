@@ -1,7 +1,7 @@
 {
   "name": "sms-bridge-desktop",
   "productName": "이호원의 시스템",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "USB로 연결한 안드로이드 폰으로 문자를 일괄 전송하는 PC 앱",
   "private": true,
   "main": "dist/main/main.js",
