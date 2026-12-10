@@ -10,12 +10,23 @@ import { UpdateBadge } from './components/UpdateBadge';
 import { SettingsModal } from './components/SettingsModal';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { TroubleshootModal } from './components/TroubleshootModal';
+import { SplitHandle } from './components/SplitHandle';
 import { applyTheme, loadTheme, type Theme } from './theme';
 import { BUILTIN_TEMPLATES, loadUserTemplates, saveUserTemplates, type MessageTemplate } from './templates';
 
 export interface Notice {
   kind: 'error' | 'info';
   text: string;
+}
+
+/** 오른쪽 전송 칸의 폭 (화면 안쪽 폭 대비). 기본 1/3, 가운데 핸들로 바꾸면 저장한다 */
+const SEND_RATIO_KEY = 'layout.sendRatio.v1';
+const SEND_RATIO_DEFAULT = 1 / 3;
+const SEND_RATIO_MIN = 0.22;
+const SEND_RATIO_MAX = 0.6;
+function loadSendRatio(): number {
+  const v = Number(localStorage.getItem(SEND_RATIO_KEY));
+  return v >= SEND_RATIO_MIN && v <= SEND_RATIO_MAX ? v : SEND_RATIO_DEFAULT;
 }
 
 export function App() {
@@ -27,6 +38,8 @@ export function App() {
   const [subId, setSubId] = useState<number | undefined>(undefined);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [theme, setTheme] = useState<Theme>(loadTheme);
+  const [sendRatio, setSendRatio] = useState(loadSendRatio);
+  const saveSendRatio = useCallback((r: number) => localStorage.setItem(SEND_RATIO_KEY, String(r)), []);
 
   useEffect(() => applyTheme(theme), [theme]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -120,7 +133,7 @@ export function App() {
         </div>
       )}
 
-      <main className="grid">
+      <main className="grid" style={{ '--send-w': `${(sendRatio * 100).toFixed(2)}%` } as React.CSSProperties}>
         <div className="col">
           <DevicePanel
             state={state}
@@ -147,6 +160,14 @@ export function App() {
             onManageTemplates={() => setSettingsOpen(true)}
           />
         </div>
+        <SplitHandle
+          ratio={sendRatio}
+          onRatio={setSendRatio}
+          onCommit={saveSendRatio}
+          min={SEND_RATIO_MIN}
+          max={SEND_RATIO_MAX}
+          initial={SEND_RATIO_DEFAULT}
+        />
         <div className="col">
           <SendPanel
             job={state.job}
