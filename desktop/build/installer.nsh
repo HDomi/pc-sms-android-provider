@@ -7,7 +7,8 @@
 ;   그러면 제어판 삭제도, 새 버전 설치(기존 버전 삭제부터 한다)도 "실행 중"에서 멈춘다.
 ;
 ; 어떻게
-;   기본 검사(_CHECK_APP_RUNNING) 앞에 우리 adb 를 먼저 내린다.
+;   업데이트면 앱이 스스로 끝날 때까지 먼저 기다리고(bridgeWaitAppExit),
+;   기본 검사(_CHECK_APP_RUNNING) 앞뒤로 우리 adb 를 내린다.
 ;   1) 우리 포트의 adb 서버에 kill-server 를 보낸다. 서버가 스스로 내려가므로 권한이 높아도 통한다.
 ;   2) 그래도 설치 폴더에서 도는 adb.exe 가 있으면 강제 종료한다.
 ;   다른 프로그램(안드로이드 스튜디오 등)의 adb 는 경로 · 포트가 달라 건드리지 않는다.
@@ -36,8 +37,36 @@ Var pid
   ${endIf}
 !macroend
 
+; 업데이트(--updated)로 뜬 설치 프로그램은 앱이 아직 끝나는 중일 때 시작된다.
+; 기본 검사는 1초 남짓만 기다리고 강제 종료 · 재확인을 두 번 한 뒤 "닫을 수 없음" 창을 띄우므로,
+; 앱이 스스로 정리(폰 터널 정리 · adb 서버 종료)를 마치고 끝날 때까지 최대 20초 먼저 기다린다.
+!macro bridgeWaitAppExit
+  ${if} ${isUpdated}
+    Push $R8
+    Push $R9
+    StrCpy $R9 0
+    ${Do}
+      nsExec::Exec `"$CmdPath" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+      Pop $R8
+      ${If} $R8 != 0
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R9 $R9 + 1
+      ${If} $R9 >= 40
+        ${ExitDo}
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+    Pop $R9
+    Pop $R8
+  ${endIf}
+!macroend
+
 !macro customCheckAppRunning
   !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro bridgeWaitAppExit
   !insertmacro bridgeStopBundledAdb
   !insertmacro _CHECK_APP_RUNNING
+  ; 기본 검사가 앱을 강제로 끝낸 경우, 끝나기 직전에 앱이 띄운 adb 가 남을 수 있어 한 번 더 내린다
+  !insertmacro bridgeStopBundledAdb
 !macroend

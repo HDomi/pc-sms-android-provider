@@ -21,6 +21,8 @@ const ADB_ENV: Record<string, string> =
 let win: BrowserWindow | null = null;
 let controller: AppController | null = null;
 let updater: Updater | null = null;
+/** 종료 정리를 시작함 (before-quit 에서 다시 하지 않게) */
+let quitting = false;
 
 function fullState(): AppState {
   return { ...controller!.getState(), update: updater!.view };
@@ -84,7 +86,18 @@ function registerIpc(c: AppController, u: Updater): void {
       if (job && (job.state === 'running' || job.state === 'starting')) {
         throw new Error('문자를 보내는 중입니다. 끝나거나 일시정지한 뒤 업데이트하세요');
       }
-      await u.install();
+      // 설치 프로그램은 앱을 실행한 채로 뜨고, 앱이 몇 초 안에 안 끝나면 강제로 끝낸 뒤 "닫을 수 없음"을 띄운다.
+      // 그래서 업데이트(설치 프로그램 실행) 전에 폰 정리 · adb 서버 종료를 먼저 끝내 둔다.
+      if (u.view.mode === 'auto') {
+        quitting = true; // before-quit 에서 정리를 다시 하지 않게
+        await c.shutdown();
+      }
+      try {
+        await u.install();
+      } catch (e) {
+        if (u.view.mode === 'auto') app.quit(); // 이미 정리해 버려 앱을 더 쓸 수 없다
+        throw e;
+      }
     }),
   );
   ipcMain.handle('device:reprovision', (_e, serial: string, reinstall?: boolean) => wrap(() => c.reprovision(serial, !!reinstall)));
@@ -239,14 +252,13 @@ async function main(): Promise<void> {
   updater.start();
 }
 
-let quitting = false;
 app.on('before-quit', (e) => {
   if (quitting || !controller) return;
   e.preventDefault();
   quitting = true;
   updater?.stop();
   // 폰 서비스에 종료를 알리고, 터널을 지우고, 우리 adb 서버를 내린다.
-  // (윈도우 업데이트 때는 설치 프로그램이 이 종료를 기다렸다가 설치를 시작한다)
+  // (윈도우 업데이트 버튼은 이 정리를 먼저 끝낸 뒤 설치 프로그램을 띄우므로 여기를 건너뛴다)
   void controller.shutdown().finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());

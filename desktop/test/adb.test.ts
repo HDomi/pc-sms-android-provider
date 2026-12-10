@@ -55,3 +55,24 @@ describe('DeviceWatcher 프레임 파싱', () => {
     expect(got[2][0].model).toBe('SM F971N');
   });
 });
+
+describe('AdbRunner.close', () => {
+  it('닫힌 뒤에는 adb 를 실행하지 않는다 (서버가 되살아나지 않게)', async () => {
+    const { AdbRunner } = await import('../src/main/adb/AdbRunner');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'adbclose-'));
+    const log = path.join(dir, 'calls.log');
+    const fake = path.join(dir, 'adb.sh');
+    fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 });
+    const adb = new AdbRunner(fake, 5999);
+    await adb.close();
+    expect(fs.readFileSync(log, 'utf8').trim()).toBe('kill-server');
+    const r = await adb.run(['devices']);
+    expect(r.code).toBe(1);
+    expect(fs.readFileSync(log, 'utf8').trim()).toBe('kill-server'); // devices 는 실행되지 않음
+    expect(() => adb.spawnTrackDevices()).toThrow();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

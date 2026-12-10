@@ -29,6 +29,8 @@ import { PER_NUMBER } from '../shared/history';
 import { STEP_LABELS, STEP_ORDER, type AppState, type DiagLogs, type DeviceView, type StartJobRequest, type StepKey, type StepStatus } from '../shared/state';
 
 const CONNECT_TIMEOUT_MS = 20_000;
+/** 종료할 때 폰 터널 정리를 기다리는 최대 시간 */
+const SHUTDOWN_CLEANUP_MS = 4_000;
 /** 문자 기록 조회 응답을 기다리는 시간. 기록이 아주 많은 폰도 이 안에 끝난다 */
 const HISTORY_TIMEOUT_MS = 60_000;
 const STATUS_TEXT: Record<StepStatus, string> = { pending: '대기', running: '진행 중', ok: '완료', warn: '경고', error: '실패' };
@@ -113,7 +115,10 @@ export class AppController extends EventEmitter {
   private otherServerDesc = '';
   private otherCheckTimer: NodeJS.Timeout | null = null;
   private bridgeState: AppState['bridge'];
-  /** 문자 기록 조회 요청 id → 응답 대기 */
+  /** 앱 종료 중. 연결 끊김 · 기기 변화에 반응해 adb 를 부르는 일을 모두 멈춘다 */
+  private stopping = false;
+  private shutdownPromise: Promise<void> | null = null;
+    /** 문자 기록 조회 요청 id → 응답 대기 */
   private historyWaits = new Map<string, { serial: string; resolve: (r: HistoryResultMsg) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
 
   constructor(private opts: ControllerOptions) {
@@ -231,21 +236,36 @@ export class AppController extends EventEmitter {
     }
   }
 
-  async shutdown(): Promise<void> {
+  /**
+   * 앱 종료 정리. 여러 번 불러도 한 번만 돈다.
+   * 순서가 중요하다: 폰 연결을 닫으면 '연결 끊김' 처리(앱 설치 확인 · 자동 복구)가 adb 명령을 다시 부르는데,
+   * adb 서버를 내린 뒤에 그런 명령이 돌면 서버가 설치 폴더에서 되살아나 남는다.
+   * 그래서 stopping 을 먼저 세워 그 처리를 막고, 마지막에 adb 를 닫아(이후 명령 금지) 서버를 내린다.
+   */
+  shutdown(): Promise<void> {
+    this.shutdownPromise ??= this.doShutdown();
+    return this.shutdownPromise;
+  }
+
+  private async doShutdown(): Promise<void> {
+    this.stopping = true;
     if (this.otherCheckTimer) clearInterval(this.otherCheckTimer);
     for (const serial of new Set([...this.historyWaits.values()].map((w) => w.serial))) this.failHistoryWaits(serial);
     try {
       this.watcher.stop();
+      for (const rec of this.devices.values()) this.clearTimers(rec);
+      const cleanups: Promise<void>[] = [];
       for (const [serial, rec] of this.devices) {
-        this.clearTimers(rec);
         this.ws.closeSession(serial);
-        if (rec.view.adbState === 'device') await Provisioner.cleanup(this.adb, serial, this.opts.bridgePort);
+        if (rec.view.adbState === 'device') cleanups.push(Provisioner.cleanup(this.adb, serial, this.opts.bridgePort));
       }
+      // 폰이 응답하지 않아도 종료가 늘어지지 않게 (윈도우 업데이트는 설치 프로그램이 앱 종료를 기다린다)
+      await Promise.race([Promise.all(cleanups), new Promise((r) => setTimeout(r, SHUTDOWN_CLEANUP_MS))]);
       await this.ws.close();
     } finally {
       // 정리 중 오류가 나도, start-server 가 시간 초과로 실패했어도 서버는 떠 있을 수 있으니 항상 내린다.
       // 남은 adb 서버는 설치 폴더의 adb.exe 를 쥐고 있어 윈도우에서 삭제 · 재설치를 막는다 (build/installer.nsh 참고).
-      await this.adb.killServer().catch(() => undefined);
+      await this.adb.close();
     }
   }
 
@@ -450,6 +470,7 @@ export class AppController extends EventEmitter {
   }
 
   private onDevices(list: AdbDevice[]): void {
+    if (this.stopping) return;
     const seen = new Set<string>();
     for (const d of list) {
       seen.add(d.serial);
@@ -648,7 +669,7 @@ export class AppController extends EventEmitter {
 
   private async provision(serial: string, reinstall = false): Promise<void> {
     const rec = this.devices.get(serial);
-    if (!rec || rec.provisioning) return;
+    if (!rec || rec.provisioning || this.stopping) return;
     rec.provisioning = true;
     rec.view.steps = freshSteps();
     if (rec.token) this.tokens.delete(rec.token);
@@ -707,6 +728,7 @@ export class AppController extends EventEmitter {
   }
 
   private onSessionClose(serial: string): void {
+    if (this.stopping) return; // 종료하며 우리가 닫은 연결. adb 를 다시 부르면 안 된다
     const rec = this.devices.get(serial);
     if (rec) {
       this.log.add(serial, 'warn', '폰 앱과의 연결이 끊김');

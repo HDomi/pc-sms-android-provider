@@ -147,4 +147,16 @@ describe.skipIf(process.platform === 'win32')('e2e (fake adb + mock phone)', () 
     expect(JSON.parse(reply)).toMatchObject({ type: 'error', code: 'bad_token' });
     await new Promise((r) => ws.on('close', r));
   });
+
+  it('종료: 폰 연결을 닫아도 kill-server 뒤로 adb 명령이 다시 돌지 않는다', async () => {
+    const before = fs.readFileSync(LOG, 'utf8').length;
+    await c.shutdown();
+    await new Promise((r) => setTimeout(r, 800)); // 연결 끊김 처리가 돌 시간
+    const after = fs.readFileSync(LOG, 'utf8');
+    const lines = after.trim().split('\n');
+    expect(lines[lines.length - 1]).toMatch(/kill-server$/);
+    // 연결 끊김 처리(앱 설치 확인 · 다시 연결)는 종료 중에 돌면 안 된다. 실제 폰에서는 kill-server 뒤에 끝나 서버를 되살린다
+    expect(after.slice(before)).not.toMatch(/dumpsys package|am start-foreground-service|reverse tcp:/);
+    await c.shutdown(); // 두 번 불러도 된다
+  });
 });

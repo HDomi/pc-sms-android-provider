@@ -26,6 +26,12 @@ export interface AdbCommandResult extends AdbResult {
 export class AdbRunner {
   /** 모든 adb 명령이 끝날 때 불린다 (진단 로그용) */
   onResult?: (r: AdbCommandResult) => void;
+  /**
+   * 앱 종료 중. adb 클라이언트는 서버가 없으면 새로 띄우므로, 서버를 내린 뒤에 명령이 하나라도 돌면
+   * adb 서버가 설치 폴더에서 되살아나 남는다 (윈도우 업데이트 · 삭제가 "닫을 수 없음"에서 멈춤).
+   * 그래서 닫힌 뒤에는 어떤 명령도 실행하지 않는다.
+   */
+  private closed = false;
 
   constructor(
     public readonly adbPath: string,
@@ -37,7 +43,12 @@ export class AdbRunner {
     return { ...process.env, ...this.extraEnv, ANDROID_ADB_SERVER_PORT: String(this.serverPort) };
   }
 
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
   run(args: string[], opts: { serial?: string; timeoutMs?: number } = {}): Promise<AdbResult> {
+    if (this.closed) return Promise.resolve({ code: 1, stdout: '', stderr: '앱 종료 중이라 adb 명령을 실행하지 않음' });
     const full = opts.serial ? ['-s', opts.serial, ...args] : args;
     const started = Date.now();
     return new Promise<AdbResult>((resolve) => {
@@ -104,6 +115,14 @@ export class AdbRunner {
     return this.run(['kill-server'], { timeoutMs: 5_000 });
   }
 
+  /** 앱 종료: 이후 명령을 막고 우리 adb 서버를 내린다. 여러 번 불러도 된다 */
+  async close(): Promise<void> {
+    this.closed = true;
+    await new Promise<void>((resolve) => {
+      execFile(this.adbPath, ['kill-server'], { env: this.env(), timeout: 5_000, windowsHide: true }, () => resolve());
+    });
+  }
+
   /** 다른 포트에서 도는 adb 서버(보통 다른 프로그램의 5037)를 끈다. */
   killServerOnPort(port: number): Promise<AdbResult> {
     return new Promise((resolve) => {
@@ -117,6 +136,7 @@ export class AdbRunner {
   }
 
   spawnTrackDevices(): ChildProcessWithoutNullStreams {
+    if (this.closed) throw new Error('앱 종료 중');
     return spawn(this.adbPath, ['track-devices', '-l'], { env: this.env(), windowsHide: true });
   }
 }
