@@ -34,6 +34,7 @@ export function App() {
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [invalid, setInvalid] = useState<InvalidLine[]>([]);
   const [template, setTemplate] = useState('');
+  const [subject, setSubject] = useState('');
   const [selectedSerial, setSelectedSerial] = useState<string | null>(null);
   const [subId, setSubId] = useState<number | undefined>(undefined);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -158,6 +159,9 @@ export function App() {
             sample={recipients[0]}
             templates={[...BUILTIN_TEMPLATES, ...userTemplates]}
             onManageTemplates={() => setSettingsOpen(true)}
+            subject={subject}
+            onSubject={setSubject}
+            onNotice={setNotice}
           />
         </div>
         <SplitHandle
@@ -174,6 +178,7 @@ export function App() {
             device={selected}
             recipients={recipients}
             template={template}
+            subject={subject}
             subId={subId}
             onNotice={setNotice}
           />

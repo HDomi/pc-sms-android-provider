@@ -23,6 +23,7 @@ class SmsQueue(
     context: Context,
     private val store: JobStore,
     private val sender: SmsSender,
+    private val mms: MmsSender,
     private val scope: CoroutineScope,
     private val report: (String) -> Unit,
     private val onProgress: (String?) -> Unit,
@@ -41,6 +42,9 @@ class SmsQueue(
         if (job.state == Protocol.RUNNING) store.updateJobState(job.id, Protocol.PAUSED)
         publishProgress(job.id)
     }
+
+    /** 지금 보내고 있는 작업이 있나 (시험 발송을 막을 때) */
+    fun busy(): Boolean = loop?.isActive == true
 
     fun snapshot(): JSONObject? = store.activeJob()?.let { store.snapshot(it) }
 
@@ -135,10 +139,17 @@ class SmsQueue(
                     report(Protocol.itemStatus(jobId, item.itemId, Protocol.SENDING, null, null))
                     publishProgress(jobId)
 
-                    val r = sender.send(item.number, item.text, job.subId)
-                    val status = if (r.ok) Protocol.SENT else Protocol.FAILED
-                    store.updateItem(jobId, item.itemId, status, r.error, r.parts.takeIf { it > 0 })
-                    report(Protocol.itemStatus(jobId, item.itemId, status, r.error, r.parts.takeIf { it > 0 }))
+                    if (item.kind == Protocol.KIND_MMS) {
+                        val r = mms.send(item.number, item.text, item.subject, job.subId)
+                        val status = if (r.ok) Protocol.SENT else Protocol.FAILED
+                        store.updateItem(jobId, item.itemId, status, r.error, 1)
+                        report(Protocol.itemStatus(jobId, item.itemId, status, r.error, 1, r.toJson()))
+                    } else {
+                        val r = sender.send(item.number, item.text, job.subId)
+                        val status = if (r.ok) Protocol.SENT else Protocol.FAILED
+                        store.updateItem(jobId, item.itemId, status, r.error, r.parts.takeIf { it > 0 })
+                        report(Protocol.itemStatus(jobId, item.itemId, status, r.error, r.parts.takeIf { it > 0 }))
+                    }
                     publishProgress(jobId)
 
                     if (store.nextQueued(jobId) != null) {

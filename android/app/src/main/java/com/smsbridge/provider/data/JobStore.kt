@@ -19,13 +19,16 @@ data class ItemRow(
     val status: String,
     val error: String?,
     val parts: Int?,
+    /** "sms" | "mms" (장문 LMS) */
+    val kind: String = Protocol.KIND_SMS,
+    val subject: String? = null,
 )
 
 /**
  * 작업 · 번호별 상태를 폰에 저장한다. 앱이 죽거나 USB 가 빠져도 여기서 이어 간다.
  * 번호별 상태의 기준은 이 DB 다 (PROTOCOL.md 4절).
  */
-class JobStore(context: Context) : SQLiteOpenHelper(context, "jobs.db", null, 1) {
+class JobStore(context: Context) : SQLiteOpenHelper(context, "jobs.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -47,13 +50,21 @@ class JobStore(context: Context) : SQLiteOpenHelper(context, "jobs.db", null, 1)
                 status TEXT NOT NULL,
                 error TEXT,
                 parts INTEGER,
+                kind TEXT NOT NULL DEFAULT 'sms',
+                subject TEXT,
                 PRIMARY KEY (job_id, item_id)
             )""",
         )
         db.execSQL("CREATE INDEX items_job_seq ON items(job_id, seq)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            // 2: 장문(LMS) 발송. 예전 건은 모두 일반 문자
+            db.execSQL("ALTER TABLE items ADD COLUMN kind TEXT NOT NULL DEFAULT 'sms'")
+            db.execSQL("ALTER TABLE items ADD COLUMN subject TEXT")
+        }
+    }
 
     fun insertJob(job: JobRow, items: List<Protocol.StartItem>) {
         val db = writableDatabase
@@ -74,6 +85,8 @@ class JobStore(context: Context) : SQLiteOpenHelper(context, "jobs.db", null, 1)
                     put("number", it.number)
                     put("text", it.text)
                     put("status", Protocol.QUEUED)
+                    put("kind", it.kind)
+                    if (it.subject != null) put("subject", it.subject) else putNull("subject")
                 })
             }
             db.setTransactionSuccessful()
@@ -101,30 +114,30 @@ class JobStore(context: Context) : SQLiteOpenHelper(context, "jobs.db", null, 1)
     }
 
     fun items(jobId: String): List<ItemRow> = readableDatabase.rawQuery(
-        "SELECT job_id, item_id, seq, number, text, status, error, parts FROM items WHERE job_id = ? ORDER BY seq",
+        "SELECT job_id, item_id, seq, number, text, status, error, parts, kind, subject FROM items WHERE job_id = ? ORDER BY seq",
         arrayOf(jobId),
     ).use { c ->
         val out = ArrayList<ItemRow>(c.count)
         while (c.moveToNext()) {
-            out += ItemRow(
-                c.getString(0), c.getString(1), c.getInt(2), c.getString(3), c.getString(4),
-                c.getString(5), if (c.isNull(6)) null else c.getString(6), if (c.isNull(7)) null else c.getInt(7),
-            )
+            out += row(c)
         }
         out
     }
 
     /** 다음에 보낼 건 (queued 중 가장 앞) */
     fun nextQueued(jobId: String): ItemRow? = readableDatabase.rawQuery(
-        "SELECT job_id, item_id, seq, number, text, status, error, parts FROM items WHERE job_id = ? AND status = ? ORDER BY seq LIMIT 1",
+        "SELECT job_id, item_id, seq, number, text, status, error, parts, kind, subject FROM items WHERE job_id = ? AND status = ? ORDER BY seq LIMIT 1",
         arrayOf(jobId, Protocol.QUEUED),
     ).use { c ->
         if (!c.moveToFirst()) null
-        else ItemRow(
-            c.getString(0), c.getString(1), c.getInt(2), c.getString(3), c.getString(4),
-            c.getString(5), if (c.isNull(6)) null else c.getString(6), if (c.isNull(7)) null else c.getInt(7),
-        )
+        else row(c)
     }
+
+    private fun row(c: android.database.Cursor) = ItemRow(
+        c.getString(0), c.getString(1), c.getInt(2), c.getString(3), c.getString(4),
+        c.getString(5), if (c.isNull(6)) null else c.getString(6), if (c.isNull(7)) null else c.getInt(7),
+        c.getString(8) ?: Protocol.KIND_SMS, if (c.isNull(9)) null else c.getString(9),
+    )
 
     fun updateItem(jobId: String, itemId: String, status: String, error: String?, parts: Int?) {
         writableDatabase.update("items", ContentValues().apply {
@@ -181,7 +194,7 @@ class JobStore(context: Context) : SQLiteOpenHelper(context, "jobs.db", null, 1)
         .put("intervalMs", job.intervalMs)
         .put("items", JSONArray().apply {
             items(job.id).forEach {
-                put(JSONObject().put("id", it.itemId).put("number", it.number).put("status", it.status).apply {
+                put(JSONObject().put("id", it.itemId).put("number", it.number).put("status", it.status).put("kind", it.kind).apply {
                     if (it.error != null) put("error", it.error)
                 })
             }

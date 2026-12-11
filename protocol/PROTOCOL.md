@@ -37,32 +37,36 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 
 | type | 필드 | 설명 |
 |---|---|---|
-| `hello` | `token`, `protocol`(=1), `device`, `sims`, `permissions`, `job?` | 접속 직후 1회. `job` 은 폰에 끝나지 않은 작업이 있을 때 그 상태 |
-| `item.status` | `jobId`, `itemId`, `status`, `error?`, `parts?` | 번호 하나의 상태가 바뀔 때 |
+| `hello` | `token`, `protocol`(=1), `device`, `sims`, `permissions`, `features?`, `job?` | 접속 직후 1회. `job` 은 폰에 끝나지 않은 작업이 있을 때 그 상태 |
+| `item.status` | `jobId`, `itemId`, `status`, `error?`, `parts?`, `mms?` | 번호 하나의 상태가 바뀔 때. 장문이면 `mms` 에 결과 상세 (6절) |
 | `job.state` | `jobId`, `state`, `sent`, `failed`, `total` | 작업 상태가 바뀔 때 (시작 · 일시정지 · 재개 · 취소 · 완료) |
 | `pong` | `t` | `ping` 응답 |
 | `history.result` | `reqId`, `sources`, `items` | `history.query` 응답 (5절) |
+| `mms.status` | `reqId`, 점검 값들, `last?`, `test?` | `mms.check` 응답 (6절) |
 
 - `device`: `{ manufacturer, model, androidVersion, sdkInt, appVersionCode, appVersionName }`
 - `sims`: `[{ subId, slot, carrier, displayName }]` (READ_PHONE_STATE 가 없으면 빈 배열)
 - `permissions`: `{ sendSms, readPhoneState, postNotifications, readSms? }` (boolean. `readSms` 가 없으면 문자 기록 조회를 모르는 옛 폰 앱)
-- `job`: `{ jobId, state, intervalMs, items: [{ id, number, status, error? }] }`
+- `features`: 폰 앱이 할 줄 아는 것. `mms` = 장문(LMS) 발송 · 점검. 없으면 옛 폰 앱이라 PC 는 장문을 보내지 않는다
+- `job`: `{ jobId, state, intervalMs, items: [{ id, number, status, error?, kind? }] }`
 - `status`: `queued` | `sending` | `sent` | `failed` | `cancelled`
 - `state`: `running` | `paused` | `cancelled` | `done`
 - `error`: `generic` | `no_service` | `null_pdu` | `radio_off` | `limit_exceeded` | `no_permission` | `timeout` | `invalid_number` | `exception:<메시지>` | `code:<숫자>`
+  - 장문만: `mms_timeout` | `mms_unspecified` | `mms_invalid_apn` | `mms_unable_connect` | `mms_http_failure` | `mms_io_error` | `mms_retry` | `mms_configuration_error` | `mms_no_data_network` | `mms_invalid_subscription` | `mms_inactive_subscription` | `mms_data_disabled` | `mms_disabled_by_carrier` | `mms_carrier:<16진수>`(통신사 서버가 거부)
 
 ### PC → 폰
 
 | type | 필드 | 설명 |
 |---|---|---|
 | `welcome` | `protocol`(=1) | 토큰 확인 완료 |
-| `job.start` | `jobId`, `items: [{ id, number, text }]`, `intervalMs`, `subId?` | 새 작업. 폰에 끝나지 않은 작업이 있으면 `error(code=job_busy)` |
+| `job.start` | `jobId`, `items: [{ id, number, text, kind?, subject? }]`, `intervalMs`, `subId?` | 새 작업. 폰에 끝나지 않은 작업이 있으면 `error(code=job_busy)`. `kind` = `sms`(기본) \| `mms`(장문), `subject` 는 장문 제목 |
 | `job.pause` | `jobId` | 지금 보내는 건까지 끝내고 멈춤 |
 | `job.resume` | `jobId` | 이어서 보냄 |
 | `job.cancel` | `jobId` | 남은 건을 `cancelled` 로 바꾸고 끝냄 |
 | `session.close` | – | PC 앱 종료. 폰 서비스가 스스로 멈춤 |
 | `ping` | `t` | 10초마다. 30초 동안 아무 메시지가 없으면 양쪽 모두 끊긴 것으로 본다 |
 | `history.query` | `reqId`, `numbers`, `sinceMs`, `perNumber?` | 번호별 문자 기록 조회 (5절) |
+| `mms.check` | `reqId`, `subId?`, `test?: { number, text, subject? }` | 장문 점검. `test` 가 있으면 시험 발송 한 통 (6절) |
 
 ### 양방향
 
@@ -76,8 +80,10 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 - **번호별 상태의 기준은 폰 DB다.** 폰이 다시 붙으면 `hello.job` 으로 현재 상태를 알려 주고, PC는 그걸로 표를 맞춘다.
 - **USB가 빠지면 폰은 멈춘다.** 연결이 끊기면 폰은 진행 중인 작업을 `paused` 로 바꾼다. 다시 붙으면 PC 화면에서 "이어서 보내기"를 눌러야 재개한다.
 - **발송 간격:** 폰은 한 건의 전송 결과(모든 분할 조각의 결과)를 받은 뒤 `intervalMs` 만큼 쉬고 다음 건을 보낸다.
-- **분할:** 폰은 `SmsManager.divideMessage` 로 나눠 `sendMultipartTextMessage` 로 보낸다. 조각 하나라도 실패하면 그 번호는 `failed`. 조각 수는 `item.status.parts` 로 알려 준다.
-- **시간 초과:** 전송 결과가 60초 안에 안 오면 그 번호는 `failed(timeout)`.
+- **단문 · 장문:** PC 가 받는 사람마다 완성한 본문으로 정한다. 90바이트(영문 · 숫자 1, 그 밖 2)를 넘거나 안드로이드가 두 통 이상으로 나눌 글이면 `kind=mms`(장문 LMS), 아니면 `sms`. 장문은 2,000바이트까지.
+- **분할:** 단문은 `SmsManager.divideMessage` 로 나눠 `sendMultipartTextMessage` 로 보낸다(위 규칙 때문에 보통 한 통). 조각 하나라도 실패하면 그 번호는 `failed`. 조각 수는 `item.status.parts` 로 알려 준다.
+- **시간 초과:** 단문은 전송 결과가 60초, 장문은 120초 안에 안 오면 그 번호는 `failed(timeout | mms_timeout)`.
+- **장문 자동 일시정지:** PC 는 장문이 3건 연속 실패하면 `job.pause` 를 보낸다 (데이터망 문제 · 통신사 한도 · 스팸 차단 의심).
 
 ## 5. 문자 기록 조회 (`history.query` → `history.result`)
 
@@ -96,3 +102,22 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 - 폰 앱은 읽기 권한(READ_SMS)만 쓴다. 기본 문자 앱이 아니어도 읽을 수 있고, PC 가 adb 로 권한을 준다.
 - 조회는 발송 큐와 다른 스레드에서 돈다. 발송 중에도 조회할 수 있다.
 - 옛 폰 앱은 `history.query` 를 모르는 메시지로 무시한다. PC 는 60초 안에 답이 없으면 실패로 본다.
+
+## 6. 장문(LMS) 발송 · 점검 (`mms.check` → `mms.status`)
+
+장문은 단문 여러 통으로 나누지 않고 MMS(글자만) 한 통으로 보낸다.
+
+- **보내는 방법:** 폰 앱이 m-send-req PDU(multipart/related: smil + UTF-8 text/plain)를 직접 만들어 앱 캐시에 쓰고,
+  `MmsFileProvider`(외부 비공개, 읽기 권한만 잠깐 부여)로 `SmsManager.sendMultimediaMessage` 에 넘긴다. 기본 문자 앱이 아니어도 `SEND_SMS` 로 보낼 수 있다.
+- **결과는 세 겹으로 본다:**
+  1. 폰 전송 결과 코드(sentIntent resultCode) → `mms_*` 오류
+  2. 통신사 MMS 서버 답(m-send-conf 의 Response-Status) → `0x80` 이 아니면 `mms_carrier:<16진수>` 로 실패 처리
+  3. 보낸 문자함 기록 → 보낸 뒤 몇 초 안에 `content://mms`(msg_box 2 · 4)에 그 번호로 간 장문이 생겼는지
+- 장문 `item.status.mms` · `mms.status.last` · `mms.status.test`: `{ ok, at, number, error?, carrier?, http?, recorded? }`
+  - `carrier`: 통신사 답(16진수, `80` = 접수). 없으면 답을 못 받음(제조사 · 버전에 따라 안 줄 수 있다)
+  - `recorded`: 보낸 문자함에 남았는지. 없으면 확인 못 함(READ_SMS 없음 등)
+- `mms.status` 점검 값: `subId?`, `airplane`, `mobileData?`(없으면 `mobileDataError`), `wifi?`, `mmsEnabled?`, `maxSize?`(통신사 설정),
+  `defaultSmsApp?`, `smsSentToday?`, `mmsSentToday?`(오늘 0시 이후 이 폰 보낸 문자함 수)
+- 장문은 모바일 데이터망으로 나간다. 모바일 데이터가 꺼져 있으면 와이파이가 있어도 실패할 수 있어 PC 화면이 빨간 경고를 띄운다.
+- 시험 발송(`test`)은 발송 큐 밖에서 한 통 보낸다. 작업이 도는 중이면 폰은 보내지 않고 `test.error = job_running` 으로 답한다. PC 는 3분까지 기다린다.
+- 옛 폰 앱(`features` 에 `mms` 없음)에는 PC 가 장문 작업 · 점검을 보내지 않고 "폰 앱 다시 설치"를 안내한다.

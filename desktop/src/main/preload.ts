@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AppState, DiagLogs, IpcResult, StartJobRequest } from '../shared/state';
-import type { HistoryResultMsg } from '../shared/protocol';
+import type { HistoryResultMsg, MmsStatusMsg } from '../shared/protocol';
 import type { Finding, FixAction } from '../shared/troubleshoot';
 
 // 화면(renderer)이 쓸 수 있는 기능은 이것뿐이다. Node · Electron 은 화면에 노출하지 않는다.
@@ -26,6 +26,9 @@ const api = {
     ipcRenderer.invoke('history:query', serial, numbers, sinceMs),
   /** 폰의 문자 앱에서 그 번호와의 대화를 연다 */
   openConversation: (serial: string, number: string): Promise<IpcResult> => ipcRenderer.invoke('history:open', serial, number),
+  /** 장문(LMS) 점검. test 를 주면 그 번호로 장문 한 통을 시험 발송하고 결과까지 받는다 */
+  checkMms: (serial: string, subId?: number, test?: { number: string; text: string; subject?: string }): Promise<IpcResult<MmsStatusMsg>> =>
+    ipcRenderer.invoke('mms:check', serial, subId, test),
   startJob: (req: StartJobRequest): Promise<IpcResult<string>> => ipcRenderer.invoke('job:start', req),
   pauseJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:pause'),
   resumeJob: (): Promise<IpcResult> => ipcRenderer.invoke('job:resume'),

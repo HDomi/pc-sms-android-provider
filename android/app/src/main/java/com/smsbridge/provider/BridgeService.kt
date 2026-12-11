@@ -17,6 +17,7 @@ import com.smsbridge.provider.conn.BridgeClient
 import com.smsbridge.provider.conn.Protocol
 import com.smsbridge.provider.data.JobStore
 import com.smsbridge.provider.sim.SimSelector
+import com.smsbridge.provider.sms.MmsSender
 import com.smsbridge.provider.sms.SmsQueue
 import com.smsbridge.provider.sms.SmsHistory
 import com.smsbridge.provider.sms.SmsSender
@@ -31,6 +32,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
@@ -59,6 +62,7 @@ class BridgeService : Service() {
 
     private lateinit var store: JobStore
     private lateinit var sender: SmsSender
+    private lateinit var mms: MmsSender
     private lateinit var queue: SmsQueue
     private lateinit var client: BridgeClient
     private var token: String? = null
@@ -73,7 +77,8 @@ class BridgeService : Service() {
         goForeground("시작하는 중")
         store = JobStore(this)
         sender = SmsSender(this).also { it.register() }
-        queue = SmsQueue(this, store, sender, scope, report = { client.send(it) }, onProgress = { line ->
+        mms = MmsSender(this).also { it.register() }
+        queue = SmsQueue(this, store, sender, mms, scope, report = { client.send(it) }, onProgress = { line ->
             jobLine = line
             refresh()
         })
@@ -116,6 +121,7 @@ class BridgeService : Service() {
             client.stop()
             queue.shutdown()
             sender.unregister()
+            mms.unregister()
             store.close()
             scope.cancel()
             dispatcher.close()
@@ -173,6 +179,20 @@ class BridgeService : Service() {
                 scope.launch(Dispatchers.IO) {
                     val r = SmsHistory(this@BridgeService).query(cmd.numbers, cmd.sinceMs, cmd.perNumber)
                     client.send(Protocol.historyResult(cmd.reqId, r))
+                }
+            }
+            is Protocol.Command.MmsCheck -> {
+                // 시험 발송은 발송 큐와 섞이지 않게: 작업이 돌고 있으면 보내지 않는다 (PC 도 막지만 한 번 더)
+                scope.launch {
+                    val test = cmd.test?.let { t ->
+                        if (queue.busy()) {
+                            JSONObject().put("ok", false).put("error", "job_running").put("number", t.number).put("at", System.currentTimeMillis())
+                        } else {
+                            mms.send(t.number, t.text, t.subject, cmd.subId).toJson()
+                        }
+                    }
+                    val status = withContext(Dispatchers.IO) { mms.status(cmd.subId) }
+                    client.send(Protocol.mmsStatus(cmd.reqId, status, test))
                 }
             }
             is Protocol.Command.SessionClose -> {

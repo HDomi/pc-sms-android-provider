@@ -23,7 +23,7 @@ import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
 import { Provisioner, type ApkInfo } from './adb/Provisioner';
 import { WsServer } from './bridge/WsServer';
 import { JobManager } from './job/JobManager';
-import type { HelloMsg, HistoryResultMsg, PhoneToPc } from '../shared/protocol';
+import type { HelloMsg, HistoryResultMsg, MmsStatusMsg, PhoneToPc } from '../shared/protocol';
 import { normalizeNumber } from '../shared/phone';
 import { PER_NUMBER } from '../shared/history';
 import { STEP_LABELS, STEP_ORDER, type AppState, type DiagLogs, type DeviceView, type StartJobRequest, type StepKey, type StepStatus } from '../shared/state';
@@ -33,6 +33,9 @@ const CONNECT_TIMEOUT_MS = 20_000;
 const SHUTDOWN_CLEANUP_MS = 4_000;
 /** 문자 기록 조회 응답을 기다리는 시간. 기록이 아주 많은 폰도 이 안에 끝난다 */
 const HISTORY_TIMEOUT_MS = 60_000;
+const MMS_CHECK_TIMEOUT_MS = 30_000;
+/** 시험 발송: 폰이 결과를 2분까지 기다리고 보낸 문자함 확인에 몇 초 더 쓴다 */
+const MMS_TEST_TIMEOUT_MS = 180_000;
 const STATUS_TEXT: Record<StepStatus, string> = { pending: '대기', running: '진행 중', ok: '완료', warn: '경고', error: '실패' };
 /**
  * offline 이 이만큼 이어지면 그 폰만 adb reconnect 로 다시 붙여 본다.
@@ -120,6 +123,8 @@ export class AppController extends EventEmitter {
   private shutdownPromise: Promise<void> | null = null;
     /** 문자 기록 조회 요청 id → 응답 대기 */
   private historyWaits = new Map<string, { serial: string; resolve: (r: HistoryResultMsg) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  /** 장문 점검 요청 id → 응답 대기 */
+  private mmsWaits = new Map<string, { serial: string; resolve: (r: MmsStatusMsg) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
 
   constructor(private opts: ControllerOptions) {
     super();
@@ -135,6 +140,7 @@ export class AppController extends EventEmitter {
     this.ws.on('session', (serial: string, hello: HelloMsg) => this.onSession(serial, hello));
     this.ws.on('message', (serial: string, msg: PhoneToPc) => {
       if (msg.type === 'history.result') this.onHistoryResult(serial, msg);
+      else if (msg.type === 'mms.status') this.onMmsStatus(serial, msg);
       else this.jobs.handleMessage(serial, msg);
     });
     this.ws.on('close', (serial: string) => this.onSessionClose(serial));
@@ -250,7 +256,7 @@ export class AppController extends EventEmitter {
   private async doShutdown(): Promise<void> {
     this.stopping = true;
     if (this.otherCheckTimer) clearInterval(this.otherCheckTimer);
-    for (const serial of new Set([...this.historyWaits.values()].map((w) => w.serial))) this.failHistoryWaits(serial);
+    for (const serial of new Set([...this.historyWaits.values(), ...this.mmsWaits.values()].map((w) => w.serial))) this.failHistoryWaits(serial);
     try {
       this.watcher.stop();
       for (const rec of this.devices.values()) this.clearTimers(rec);
@@ -388,7 +394,7 @@ export class AppController extends EventEmitter {
     w.resolve(msg);
   }
 
-  /** 폰이 끊기면 그 폰에 걸린 조회는 바로 실패로 끝낸다 */
+  /** 폰이 끊기면 그 폰에 걸린 조회 · 점검은 바로 실패로 끝낸다 */
   private failHistoryWaits(serial: string): void {
     for (const [id, w] of this.historyWaits) {
       if (w.serial !== serial) continue;
@@ -396,6 +402,65 @@ export class AppController extends EventEmitter {
       this.historyWaits.delete(id);
       w.reject(new Error('조회 중 폰 연결이 끊겼습니다'));
     }
+    for (const [id, w] of this.mmsWaits) {
+      if (w.serial !== serial) continue;
+      clearTimeout(w.timer);
+      this.mmsWaits.delete(id);
+      w.reject(new Error('점검 중 폰 연결이 끊겼습니다'));
+    }
+  }
+
+  /**
+   * 장문(LMS) 점검. 폰이 모바일 데이터 · 통신사 MMS 설정 · 오늘 보낸 수 · 마지막 장문 결과를 알려 준다.
+   * test 가 있으면 그 번호로 장문 한 통을 시험 발송하고 결과(전송 코드 · 통신사 답 · 보낸 문자함 기록)까지 받는다.
+   */
+  checkMms(serial: string, subId?: number, test?: { number: string; text: string; subject?: string }): Promise<MmsStatusMsg> {
+    const rec = this.devices.get(serial);
+    if (!rec || !rec.view.connected || !this.ws.isConnected(serial)) return Promise.reject(new Error('폰이 연결돼 있지 않습니다'));
+    if (!rec.view.features?.includes('mms')) {
+      return Promise.reject(new Error('폰 앱이 옛 버전이라 장문을 보낼 수 없습니다. 설정 → "폰 앱 다시 설치"를 눌러 주세요'));
+    }
+    let t: { number: string; text: string; subject?: string } | undefined;
+    if (test) {
+      const n = normalizeNumber(test.number);
+      if (!n) return Promise.reject(new Error('시험 발송 번호 형식이 아닙니다'));
+      if (!test.text.trim()) return Promise.reject(new Error('시험 발송 내용이 비어 있습니다'));
+      if (this.jobs.isActive()) return Promise.reject(new Error('보내는 중인 작업이 있습니다. 끝난 뒤에 시험 발송하세요'));
+      t = { number: n, text: test.text, ...(test.subject?.trim() ? { subject: test.subject.trim() } : {}) };
+    }
+    const reqId = randomBytes(8).toString('hex');
+    this.log.add(serial, 'info', t ? `장문 점검 + 시험 발송 · ${t.number}` : '장문 점검 요청');
+    return new Promise<MmsStatusMsg>((resolve, reject) => {
+      const timer = setTimeout(
+        () => {
+          this.mmsWaits.delete(reqId);
+          reject(new Error(t ? '시험 발송 결과가 3분 안에 오지 않았습니다. 폰의 모바일 데이터 · 신호를 확인하세요' : '폰이 점검에 답하지 않았습니다'));
+        },
+        t ? MMS_TEST_TIMEOUT_MS : MMS_CHECK_TIMEOUT_MS,
+      );
+      this.mmsWaits.set(reqId, { serial, resolve, reject, timer });
+      if (!this.ws.send(serial, { type: 'mms.check', reqId, ...(subId !== undefined ? { subId } : {}), ...(t ? { test: t } : {}) })) {
+        clearTimeout(timer);
+        this.mmsWaits.delete(reqId);
+        reject(new Error('폰으로 요청을 보내지 못했습니다'));
+      }
+    });
+  }
+
+  private onMmsStatus(serial: string, msg: MmsStatusMsg): void {
+    const w = this.mmsWaits.get(msg.reqId);
+    if (!w || w.serial !== serial) return;
+    clearTimeout(w.timer);
+    this.mmsWaits.delete(msg.reqId);
+    const r = msg.test;
+    this.log.add(
+      serial,
+      r && !r.ok ? 'warn' : 'info',
+      `장문 점검 결과 · 데이터=${msg.mobileData ?? '?'} 와이파이=${msg.wifi ?? '?'} 비행기=${msg.airplane ?? '?'} MMS=${msg.mmsEnabled ?? '?'} ` +
+        `오늘 단문 ${msg.smsSentToday ?? '?'} · 장문 ${msg.mmsSentToday ?? '?'} · 기본앱 ${msg.defaultSmsApp ?? '?'}` +
+        (r ? ` · 시험 발송 ${r.ok ? '성공' : `실패(${r.error})`} 통신사=${r.carrier ?? '없음'} http=${r.http ?? '없음'} 보낸함=${r.recorded ?? '?'}` : ''),
+    );
+    w.resolve(msg);
   }
 
   /** 폰의 기본 문자 앱에서 그 번호와의 대화를 연다 (화면을 깨운 뒤 SENDTO smsto:번호) */
@@ -456,7 +521,21 @@ export class AppController extends EventEmitter {
     const rec = this.devices.get(req.serial);
     if (!rec || !rec.view.connected) throw new Error('폰이 연결돼 있지 않습니다');
     if (rec.view.permissions && !rec.view.permissions.sendSms) throw new Error('폰 앱에 문자 전송 권한이 없습니다. 폰에서 권한을 허용해 주세요');
+    if (req.items.some((i) => i.kind === 'mms') && !rec.view.features?.includes('mms')) {
+      throw new Error('폰 앱이 옛 버전이라 장문(LMS)을 보낼 수 없습니다. 설정 → "폰 앱 다시 설치"를 누른 뒤 다시 보내 주세요');
+    }
     return this.jobs.start(req);
+  }
+
+  /** 못 보낸 건 다시 보내기. 장문이 섞여 있으면 받을 폰 앱이 장문을 아는지 먼저 본다 */
+  retryJob(serial?: string): string {
+    const j = this.jobs.current;
+    const target = serial ?? j?.serial;
+    const rec = target ? this.devices.get(target) : undefined;
+    if (j?.items.some((i) => i.kind === 'mms' && i.status !== 'sent') && rec && !rec.view.features?.includes('mms')) {
+      throw new Error('폰 앱이 옛 버전이라 장문(LMS)을 보낼 수 없습니다. 설정 → "폰 앱 다시 설치"를 누른 뒤 다시 보내 주세요');
+    }
+    return this.jobs.retryUnsent(serial);
   }
 
   // ---- 내부 ----
@@ -716,6 +795,7 @@ export class AppController extends EventEmitter {
     this.knownModels.set(serial, `${hello.device.manufacturer} ${hello.device.model}`);
     rec.view.sims = Array.isArray(hello.sims) ? hello.sims : [];
     rec.view.permissions = hello.permissions;
+    rec.view.features = Array.isArray(hello.features) ? hello.features.map(String) : [];
     const d = hello.device;
     rec.view.steps.connect = { status: 'ok', detail: `${d.manufacturer} ${d.model} · Android ${d.androidVersion} · 앱 v${d.appVersionName}` };
     if (hello.permissions && !hello.permissions.sendSms) {

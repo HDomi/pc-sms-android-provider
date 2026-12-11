@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { HelloMsg, ItemStatus, PcToPhone, PhoneToPc } from '../../shared/protocol';
-import { describeSendError } from '../../shared/protocol';
+import { describeSendError, isCarrierRejection } from '../../shared/protocol';
 import type { ItemView, JobCounts, JobView, StartJobRequest } from '../../shared/state';
 import { formatNumber } from '../../shared/phone';
 import { toCsv } from '../../shared/csv';
@@ -9,6 +9,9 @@ import { toCsv } from '../../shared/csv';
 type Sender = (serial: string, msg: PcToPhone) => boolean;
 
 const ACTIVE = new Set(['starting', 'running', 'paused']);
+
+/** 장문이 이만큼 연속 실패하면 자동으로 일시정지한다 (데이터망 문제 · 통신사 한도 · 스팸 차단 의심) */
+export const MMS_FAIL_PAUSE = 3;
 
 /**
  * 발송 작업 하나를 PC 쪽에서 관리한다. 실제 발송 순서 · 상태의 기준은 폰 DB이고,
@@ -20,6 +23,7 @@ const ACTIVE = new Set(['starting', 'running', 'paused']);
 export class JobManager extends EventEmitter {
   private job: JobView | null = null;
   private byId = new Map<string, ItemView>();
+  private mmsFailStreak = 0;
 
   constructor(private send: Sender) {
     super();
@@ -45,6 +49,8 @@ export class JobManager extends EventEmitter {
       number: it.number,
       name: it.name,
       text: it.text,
+      kind: it.kind === 'mms' ? ('mms' as const) : ('sms' as const),
+      subject: it.kind === 'mms' && it.subject?.trim() ? it.subject.trim() : undefined,
       status: 'queued' as ItemStatus,
     }));
     const job: JobView = {
@@ -63,7 +69,12 @@ export class JobManager extends EventEmitter {
       jobId: id,
       intervalMs,
       subId: req.subId,
-      items: items.map((i) => ({ id: i.id, number: i.number, text: i.text })),
+      items: items.map((i) => ({
+        id: i.id,
+        number: i.number,
+        text: i.text,
+        ...(i.kind === 'mms' ? { kind: 'mms' as const, ...(i.subject ? { subject: i.subject } : {}) } : {}),
+      })),
     });
     if (!ok) throw new Error('폰이 연결돼 있지 않습니다');
     this.setJob(job);
@@ -98,7 +109,7 @@ export class JobManager extends EventEmitter {
       serial: serial ?? j.serial,
       intervalMs: j.intervalMs,
       subId: j.subId,
-      items: rest.map((i) => ({ number: i.number, name: i.name, text: i.text })),
+      items: rest.map((i) => ({ number: i.number, name: i.name, text: i.text, kind: i.kind, subject: i.subject })),
     });
   }
 
@@ -122,8 +133,10 @@ export class JobManager extends EventEmitter {
         it.status = msg.status;
         it.error = msg.error ? describeSendError(msg.error) : undefined;
         if (msg.parts) it.parts = msg.parts;
+        if (msg.mms) it.mms = msg.mms;
         it.updatedAt = Date.now();
         j.counts = count(j.items);
+        if (it.kind === 'mms' && (msg.status === 'sent' || msg.status === 'failed')) this.onMmsResult(j, msg.status === 'sent', msg.error);
         break;
       }
       case 'job.state': {
@@ -147,6 +160,23 @@ export class JobManager extends EventEmitter {
     this.emit('change');
   }
 
+  /** 장문 연속 실패를 세다가 MMS_FAIL_PAUSE 건이 되면 남은 건을 멈춘다. 계속 보내 봐야 실패하거나 회선이 막힐 수 있다 */
+  private onMmsResult(j: JobView, ok: boolean, error?: string): void {
+    if (ok) {
+      this.mmsFailStreak = 0;
+      return;
+    }
+    if (isCarrierRejection(error)) j.carrierRejects = (j.carrierRejects ?? 0) + 1;
+    this.mmsFailStreak++;
+    if (this.mmsFailStreak < MMS_FAIL_PAUSE || j.state !== 'running') return;
+    this.mmsFailStreak = 0;
+    const why = isCarrierRejection(error)
+      ? '통신사가 장문을 거부하고 있습니다 (하루 한도 · 스팸 차단 의심)'
+      : `장문 전송이 계속 실패합니다 (${describeSendError(error)})`;
+    j.lastError = `장문이 ${MMS_FAIL_PAUSE}건 연속 실패해 자동으로 일시정지했습니다. ${why}. 장문 점검을 다시 해 보고 "이어서 보내기"를 누르세요`;
+    this.send(j.serial, { type: 'job.pause', jobId: j.id });
+  }
+
   /** 폰이 (다시) 붙었을 때. 폰 DB 의 작업 상태로 표를 맞춘다. */
   handleHello(serial: string, hello: HelloMsg): void {
     const snap = hello.job;
@@ -162,6 +192,7 @@ export class JobManager extends EventEmitter {
           if (!it) continue;
           it.status = s.status;
           it.error = s.error ? describeSendError(s.error) : undefined;
+          if (s.kind) it.kind = s.kind;
         }
         j.counts = count(j.items);
         this.emit('change');
@@ -174,6 +205,7 @@ export class JobManager extends EventEmitter {
           number: s.number,
           name: '',
           text: '',
+          kind: s.kind,
           status: s.status,
           error: s.error ? describeSendError(s.error) : undefined,
         }));
@@ -217,11 +249,12 @@ export class JobManager extends EventEmitter {
     if (!j) throw new Error('작업이 없습니다');
     const label: Record<ItemStatus, string> = { queued: '대기', sending: '전송 중', sent: '성공', failed: '실패', cancelled: '취소' };
     return toCsv([
-      ['순번', '이름', '번호', '결과', '사유', '조각 수', '처리 시각', '내용'],
+      ['순번', '이름', '번호', '종류', '결과', '사유', '조각 수', '처리 시각', '내용'],
       ...j.items.map((i) => [
         i.id,
         i.name,
         formatNumber(i.number),
+        i.kind === 'mms' ? '장문' : '단문',
         label[i.status],
         i.error ?? '',
         i.parts ?? '',
@@ -234,6 +267,7 @@ export class JobManager extends EventEmitter {
   private setJob(job: JobView): void {
     this.job = job;
     this.byId = new Map(job.items.map((i) => [i.id, i]));
+    this.mmsFailStreak = 0;
     this.emit('change');
   }
 }

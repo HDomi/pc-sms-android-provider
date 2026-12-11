@@ -17,6 +17,8 @@ const GSM7_BASIC =
   '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà';
 const GSM7_EXT = '^{}\\[~]|€\f';
 
+import type { MessageKind } from './protocol';
+
 export interface MessageAnalysis {
   chars: number; // 사람이 보는 글자 수
   encoding: 'GSM7' | 'UCS2';
@@ -24,6 +26,8 @@ export interface MessageAnalysis {
   segments: number;
   /** 국내 통신사 기준 바이트 (영문 · 숫자 1, 한글 등 2). 90바이트를 넘으면 받는 쪽에서 여러 통으로 보일 수 있다. */
   krBytes: number;
+  /** 단문 한 통에 들어가면 sms, 아니면 장문(LMS) mms */
+  kind: MessageKind;
 }
 
 export function analyzeMessage(text: string): MessageAnalysis {
@@ -37,12 +41,41 @@ export function analyzeMessage(text: string): MessageAnalysis {
     else if (GSM7_EXT.includes(ch)) gsmUnits += 2;
     else gsm = false;
   }
-  if (chars === 0) return { chars, encoding: 'GSM7', segments: 0, krBytes };
+  if (chars === 0) return { chars, encoding: 'GSM7', segments: 0, krBytes, kind: 'sms' };
   if (gsm) {
-    return { chars, encoding: 'GSM7', segments: gsmUnits <= 160 ? 1 : Math.ceil(gsmUnits / 153), krBytes };
+    const segments = gsmUnits <= 160 ? 1 : Math.ceil(gsmUnits / 153);
+    return { chars, encoding: 'GSM7', segments, krBytes, kind: kindOf(krBytes, segments) };
   }
   const units = text.length; // UTF-16 코드 단위
-  return { chars, encoding: 'UCS2', segments: units <= 70 ? 1 : Math.ceil(units / 67), krBytes };
+  const segments = units <= 70 ? 1 : Math.ceil(units / 67);
+  return { chars, encoding: 'UCS2', segments, krBytes, kind: kindOf(krBytes, segments) };
 }
 
+/** 단문 한 통 기준 (국내 통신사) */
 export const KR_SMS_BYTES = 90;
+/** 장문(LMS) 한 통 최대 (국내 통신사, 한글 약 1,000자) */
+export const KR_LMS_BYTES = 2000;
+
+/**
+ * 90바이트를 넘거나, 넘지 않아도 안드로이드가 두 통 이상으로 나누는 글(영문 · 한글이 섞여 70자를 넘는 경우)은 장문으로 보낸다.
+ * 이렇게 해야 단문은 항상 한 통으로 간다.
+ */
+function kindOf(krBytes: number, segments: number): MessageKind {
+  return krBytes > KR_SMS_BYTES || segments > 1 ? 'mms' : 'sms';
+}
+
+/** 받는 사람별로 완성한 문자들의 종류 집계 */
+export function summarizeKinds(texts: string[]): { sms: number; mms: number; maxBytes: number; overLimit: number } {
+  let sms = 0;
+  let mms = 0;
+  let maxBytes = 0;
+  let overLimit = 0;
+  for (const t of texts) {
+    const a = analyzeMessage(t);
+    if (a.kind === 'mms') mms++;
+    else sms++;
+    if (a.krBytes > maxBytes) maxBytes = a.krBytes;
+    if (a.krBytes > KR_LMS_BYTES) overLimit++;
+  }
+  return { sms, mms, maxBytes, overLimit };
+}

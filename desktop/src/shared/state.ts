@@ -1,5 +1,5 @@
 // main 프로세스 → 화면으로 보내는 상태. 화면은 이 값을 그대로 그린다.
-import type { DeviceInfo, ItemStatus, PhonePermissions, SimInfo } from './protocol';
+import type { DeviceInfo, ItemStatus, MessageKind, MmsSendResult, PhonePermissions, SimInfo } from './protocol';
 
 export type StepKey = 'install' | 'permissions' | 'settings' | 'tunnel' | 'service' | 'connect';
 export type StepStatus = 'pending' | 'running' | 'ok' | 'warn' | 'error';
@@ -36,6 +36,8 @@ export interface DeviceView {
   info?: DeviceInfo;
   sims: SimInfo[];
   permissions?: PhonePermissions;
+  /** hello.features. 'mms' 가 없으면 장문을 못 보내는 옛 폰 앱 */
+  features?: string[];
 }
 
 export type JobViewState = 'starting' | 'running' | 'paused' | 'cancelled' | 'done' | 'interrupted';
@@ -45,9 +47,14 @@ export interface ItemView {
   number: string;
   name: string;
   text: string;
+  /** 없으면 sms */
+  kind?: MessageKind;
+  subject?: string;
   status: ItemStatus;
   error?: string;
   parts?: number;
+  /** 장문 결과 상세 (통신사 응답 · 보낸 문자함 기록) */
+  mms?: MmsSendResult;
   updatedAt?: number;
 }
 
@@ -69,6 +76,8 @@ export interface JobView {
   finishedAt?: number;
   connected: boolean;
   lastError?: string;
+  /** 이 작업에서 통신사가 거부한 장문 수 (한도 · 스팸 의심) */
+  carrierRejects?: number;
   items: ItemView[];
   counts: JobCounts;
 }
@@ -103,7 +112,7 @@ export interface AppState {
 
 export interface StartJobRequest {
   serial: string;
-  items: { number: string; name: string; text: string }[];
+  items: { number: string; name: string; text: string; kind?: MessageKind; subject?: string }[];
   intervalMs: number;
   subId?: number;
 }

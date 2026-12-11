@@ -21,6 +21,13 @@ object Protocol {
     const val PAUSED = "paused"
     const val DONE = "done"
 
+    // 문자 종류
+    const val KIND_SMS = "sms"
+    const val KIND_MMS = "mms"
+
+    /** hello.features: 이 폰 앱이 할 줄 아는 것. PC 는 이걸 보고 옛 폰 앱에 장문을 보내지 않는다 */
+    val FEATURES = listOf("mms")
+
     data class DeviceInfo(
         val manufacturer: String,
         val model: String,
@@ -34,7 +41,10 @@ object Protocol {
 
     data class Permissions(val sendSms: Boolean, val readPhoneState: Boolean, val postNotifications: Boolean, val readSms: Boolean)
 
-    data class StartItem(val id: String, val number: String, val text: String)
+    data class StartItem(val id: String, val number: String, val text: String, val kind: String = KIND_SMS, val subject: String? = null)
+
+    /** 장문 점검과 함께 보낼 시험 발송 */
+    data class MmsTest(val number: String, val text: String, val subject: String?)
 
     /** PC 에서 온 명령 */
     sealed class Command {
@@ -46,6 +56,7 @@ object Protocol {
         data object SessionClose : Command()
         data class Ping(val t: Long) : Command()
         data class HistoryQuery(val reqId: String, val numbers: List<String>, val sinceMs: Long, val perNumber: Int) : Command()
+        data class MmsCheck(val reqId: String, val subId: Int?, val test: MmsTest?) : Command()
         data class Error(val code: String, val message: String) : Command()
         data class Unknown(val type: String) : Command()
     }
@@ -58,7 +69,13 @@ object Protocol {
                 val arr = o.getJSONArray("items")
                 val items = (0 until arr.length()).map { i ->
                     val item = arr.getJSONObject(i)
-                    StartItem(item.getString("id"), item.getString("number"), item.getString("text"))
+                    StartItem(
+                        id = item.getString("id"),
+                        number = item.getString("number"),
+                        text = item.getString("text"),
+                        kind = if (item.optString("kind") == KIND_MMS) KIND_MMS else KIND_SMS,
+                        subject = item.optString("subject").takeIf { it.isNotBlank() },
+                    )
                 }
                 Command.JobStart(
                     jobId = o.getString("jobId"),
@@ -79,6 +96,14 @@ object Protocol {
                     numbers = (0 until arr.length()).map { arr.getString(it) },
                     sinceMs = o.optLong("sinceMs", 0L).coerceAtLeast(0L),
                     perNumber = o.optInt("perNumber", 5),
+                )
+            }
+            "mms.check" -> {
+                val t = o.optJSONObject("test")
+                Command.MmsCheck(
+                    reqId = o.getString("reqId"),
+                    subId = if (o.has("subId") && !o.isNull("subId")) o.getInt("subId") else null,
+                    test = t?.let { MmsTest(it.getString("number"), it.getString("text"), it.optString("subject").takeIf { s -> s.isNotBlank() }) },
                 )
             }
             "error" -> Command.Error(o.optString("code"), o.optString("message"))
@@ -127,10 +152,11 @@ object Protocol {
                 .put("postNotifications", permissions.postNotifications)
                 .put("readSms", permissions.readSms),
         )
+        .put("features", JSONArray(FEATURES))
         .put("job", job ?: JSONObject.NULL)
         .toString()
 
-    fun itemStatus(jobId: String, itemId: String, status: String, error: String?, parts: Int?): String =
+    fun itemStatus(jobId: String, itemId: String, status: String, error: String?, parts: Int?, mms: JSONObject? = null): String =
         JSONObject()
             .put("type", "item.status")
             .put("jobId", jobId)
@@ -139,7 +165,16 @@ object Protocol {
             .apply {
                 if (error != null) put("error", error)
                 if (parts != null) put("parts", parts)
+                if (mms != null) put("mms", mms)
             }
+            .toString()
+
+    /** 장문 점검 결과 (PROTOCOL.md 6절). status 는 MmsSender.status() 가 만든 값, test 는 시험 발송 결과 */
+    fun mmsStatus(reqId: String, status: JSONObject, test: JSONObject?): String =
+        JSONObject(status.toString())
+            .put("type", "mms.status")
+            .put("reqId", reqId)
+            .apply { if (test != null) put("test", test) }
             .toString()
 
     fun jobState(jobId: String, state: String, sent: Int, failed: Int, total: Int): String =

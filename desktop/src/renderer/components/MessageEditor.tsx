@@ -1,8 +1,9 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Recipient } from '../../shared/phone';
 import { formatNumber } from '../../shared/phone';
-import { analyzeMessage, KR_SMS_BYTES, renderTemplate } from '../../shared/message';
+import { analyzeMessage, KR_LMS_BYTES, KR_SMS_BYTES, renderTemplate } from '../../shared/message';
 import { applyTemplate, type MessageTemplate } from '../templates';
+import type { Notice } from '../App';
 
 const MANAGE = '__manage__';
 
@@ -12,12 +13,31 @@ interface Props {
   sample?: Recipient;
   templates: MessageTemplate[];
   onManageTemplates: () => void;
+  /** 장문 제목 (장문일 때만 보낸다) */
+  subject: string;
+  onSubject: (s: string) => void;
+  onNotice: (n: Notice) => void;
 }
 
-export function MessageEditor({ template, onTemplate, sample, templates, onManageTemplates }: Props) {
+export function MessageEditor({ template, onTemplate, sample, templates, onManageTemplates, subject, onSubject, onNotice }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const preview = sample ? renderTemplate(template, { name: sample.name, number: formatNumber(sample.number) }) : template;
   const a = analyzeMessage(preview);
+  const isMms = a.kind === 'mms';
+  const limit = isMms ? KR_LMS_BYTES : KR_SMS_BYTES;
+
+  // 90바이트를 넘으면 장문, 다시 줄면 단문으로 바뀐다. 바뀔 때마다 알린다 (내용을 지울 때는 알리지 않는다)
+  const prevKind = useRef(a.kind);
+  useEffect(() => {
+    const prev = prevKind.current;
+    prevKind.current = a.kind;
+    if (prev === a.kind || !template.trim()) return;
+    onNotice(
+      a.kind === 'mms'
+        ? { kind: 'info', text: `${KR_SMS_BYTES}바이트를 넘어 장문(LMS)으로 바뀌었습니다. 여러 통으로 나누지 않고 한 통으로 보냅니다` }
+        : { kind: 'info', text: `${KR_SMS_BYTES}바이트 이하로 줄어 단문(SMS)으로 돌아왔습니다` },
+    );
+  }, [a.kind, template, onNotice]);
 
   const insert = (token: string) => {
     const el = ref.current;
@@ -76,11 +96,16 @@ export function MessageEditor({ template, onTemplate, sample, templates, onManag
         placeholder="보낼 내용을 입력하세요. {이름} 은 받는 사람 이름으로 바뀝니다."
       />
       <div className="summary">
-        <span>{a.chars}자</span>
-        <span className={a.krBytes > KR_SMS_BYTES ? 'warn-text' : ''}>
-          {a.krBytes} / {KR_SMS_BYTES} byte
+        <span
+          className={`pill kind-pill ${isMms ? 'accent' : ''}`}
+          title={isMms ? `${KR_SMS_BYTES}바이트를 넘어 장문(LMS) 한 통으로 보냅니다` : `${KR_SMS_BYTES}바이트 이하라 단문(SMS) 한 통으로 보냅니다`}
+        >
+          {isMms ? '장문 LMS' : '단문 SMS'}
         </span>
-        {a.segments > 1 && <span className="warn-text">{a.segments}통으로 나뉘어 전송</span>}
+        <span>{a.chars}자</span>
+        <span className={a.krBytes > limit ? 'bad-text' : ''}>
+          {a.krBytes} / {limit} byte
+        </span>
         <button
           className="danger small-btn clear-btn"
           onClick={() => (onTemplate(''), ref.current?.focus())}
@@ -90,11 +115,28 @@ export function MessageEditor({ template, onTemplate, sample, templates, onManag
           전부 삭제
         </button>
       </div>
-      {a.krBytes > KR_SMS_BYTES && (
-        <div className="callout warn small">
-          90바이트(한글 약 45자)를 넘으면 장문 한 통이 아니라 짧은 문자 여러 통으로 나뉘어 갑니다. 받는 폰에 따라 합쳐 보이거나 따로 보입니다. 요금도
-          통 수만큼 듭니다.
+      {isMms && (
+        <label className="subject-row">
+          제목
+          <input
+            value={subject}
+            maxLength={40}
+            onChange={(e) => onSubject(e.target.value)}
+            placeholder="장문 제목 (선택). {이름} 도 쓸 수 있습니다"
+          />
+        </label>
+      )}
+      {a.krBytes > KR_LMS_BYTES ? (
+        <div className="callout error small">
+          장문은 한 통에 {KR_LMS_BYTES.toLocaleString()}바이트(한글 약 1,000자)까지입니다. {(a.krBytes - KR_LMS_BYTES).toLocaleString()}바이트를 줄여 주세요.
         </div>
+      ) : (
+        isMms && (
+          <div className="callout warn small">
+            {KR_SMS_BYTES}바이트(한글 약 45자)를 넘어 장문(LMS) 한 통으로 보냅니다. 장문은 모바일 데이터망으로 나가므로 폰의 모바일 데이터가 켜져 있어야 하고,
+            요금은 요금제에 따라 단문보다 비쌀 수 있습니다. 오른쪽 "장문 점검"을 확인하세요.
+          </div>
+        )
       )}
       {/\(광고\)/.test(template) || template.length === 0 ? null : (
         <div className="muted small">광고성 문자라면 맨 앞에 "(광고)"와 무료 수신거부 방법을 넣어야 합니다 (정보통신망법).</div>

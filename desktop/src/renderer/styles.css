@@ -338,3 +338,25 @@ th, td { padding: 6px 10px; border-bottom: 1px solid var(--line-soft); }
 .history-row .why { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-row .open { flex: none; color: var(--accent); font-size: 12px; opacity: 0; }
 .history-row:hover .open { opacity: 1; }
+
+/* ---- 장문(LMS) ---- */
+.kind-pill { font-weight: 600; }
+.kind-tag { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; background: var(--accent-bg); color: var(--accent); cursor: help; }
+.subject-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+.subject-row input { flex: 1; min-width: 0; }
+.mms-check { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.mms-check.error { border-color: var(--bad-line); }
+.mms-check.warn { border-color: var(--warn-bg); }
+.mms-check.ok { border-color: var(--ok-bg); }
+.mms-check-head { display: flex; align-items: center; gap: 8px; }
+.mms-check-head button { margin-left: auto; }
+.check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.5; }
+.check-list li { display: grid; grid-template-columns: 18px 76px 1fr; align-items: start; gap: 4px; }
+.check-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%; font-size: 10px; font-weight: 700; }
+.lvl-ok .check-icon { background: var(--ok-bg); color: var(--ok); }
+.lvl-warn .check-icon { background: var(--warn-bg); color: var(--warn); }
+.lvl-error .check-icon { background: var(--bad-bg); color: var(--bad); }
+.lvl-unknown .check-icon { background: var(--neutral-bg); color: var(--muted); }
+.lvl-error > span:last-child { color: var(--bad); }
+.mms-test { display: flex; gap: 6px; }
+.mms-test input { flex: 1; min-width: 0; }

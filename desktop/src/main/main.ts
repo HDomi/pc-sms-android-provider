@@ -130,7 +130,16 @@ function registerIpc(c: AppController, u: Updater): void {
   ipcMain.handle('job:pause', () => wrap(() => c.jobs.pause()));
   ipcMain.handle('job:resume', () => wrap(() => c.jobs.resume()));
   ipcMain.handle('job:cancel', () => wrap(() => c.jobs.cancel()));
-  ipcMain.handle('job:retry', (_e, serial?: string) => wrap(() => c.jobs.retryUnsent(serial)));
+  ipcMain.handle('job:retry', (_e, serial?: string) => wrap(() => c.retryJob(serial)));
+  ipcMain.handle('mms:check', (_e, serial: string, subId?: number, test?: { number: string; text: string; subject?: string }) =>
+    wrap(() =>
+      c.checkMms(
+        String(serial),
+        typeof subId === 'number' ? subId : undefined,
+        test && typeof test === 'object' ? { number: String(test.number ?? ''), text: String(test.text ?? ''), subject: test.subject ? String(test.subject) : undefined } : undefined,
+      ),
+    ),
+  );
   ipcMain.handle('job:clear', () => wrap(() => c.jobs.clear()));
   ipcMain.handle('job:export', () =>
     wrap(async () => {

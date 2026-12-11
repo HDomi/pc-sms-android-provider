@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { DeviceView, ItemView, JobView, JobViewState } from '../../shared/state';
 import type { Recipient } from '../../shared/phone';
 import { formatNumber } from '../../shared/phone';
-import { renderTemplate, usesNameVar } from '../../shared/message';
-import type { ItemStatus } from '../../shared/protocol';
+import { analyzeMessage, KR_LMS_BYTES, renderTemplate, usesNameVar } from '../../shared/message';
+import type { ItemStatus, MmsStatusMsg } from '../../shared/protocol';
+import { describeCarrierStatus } from '../../shared/protocol';
+import { blockingWarnings, evaluateMms } from '../../shared/mmsCheck';
+import { MmsCheckPanel } from './MmsCheckPanel';
 import { bridge } from '../api';
 import type { Notice } from '../App';
 
@@ -12,6 +15,7 @@ interface Props {
   device: DeviceView | null;
   recipients: Recipient[];
   template: string;
+  subject: string;
   subId: number | undefined;
   onNotice: (n: Notice) => void;
 }
@@ -34,8 +38,12 @@ function fmtDuration(ms: number): string {
   return `${Math.floor(m / 60)}시간 ${m % 60}분`;
 }
 
-export function SendPanel({ job, device, recipients, template, subId, onNotice }: Props) {
+/** 장문은 데이터망을 열고 통신사 답을 기다려 단문보다 오래 걸린다 (예상 시간 계산용) */
+const MMS_EXTRA_MS = 4000;
+
+export function SendPanel({ job, device, recipients, template, subject, subId, onNotice }: Props) {
   const [intervalSec, setIntervalSec] = useState(5);
+  const [mmsStatus, setMmsStatus] = useState<MmsStatusMsg | null>(null);
   const [filter, setFilter] = useState<'all' | 'failed' | 'pending'>('all');
   const active = !!job && ['starting', 'running', 'paused'].includes(job.state);
 
@@ -52,22 +60,51 @@ export function SendPanel({ job, device, recipients, template, subId, onNotice }
   if (!template.trim()) blockers.push('문자 내용을 입력하세요');
   if (active) blockers.push('진행 중인 작업이 있습니다');
 
+  // 받는 사람마다 {이름} 을 넣어 완성한 문자. 사람마다 길이가 달라 단문 · 장문이 섞일 수 있다
+  const planned = useMemo(
+    () =>
+      recipients.map((r) => {
+        const vars = { name: r.name, number: formatNumber(r.number) };
+        const text = renderTemplate(template, vars);
+        const a = analyzeMessage(text);
+        return { number: r.number, name: r.name, text, kind: a.kind, bytes: a.krBytes, subject: a.kind === 'mms' ? renderTemplate(subject, vars).trim() : '' };
+      }),
+    [recipients, template, subject],
+  );
+  const mmsCount = planned.filter((p) => p.kind === 'mms').length;
+  const smsCount = planned.length - mmsCount;
+  const overLimit = planned.filter((p) => p.bytes > KR_LMS_BYTES).length;
+  const mmsSupported = !!device?.features?.includes('mms');
+  if (overLimit > 0) blockers.push(`장문 최대 ${KR_LMS_BYTES.toLocaleString()}바이트를 넘는 문자가 ${overLimit}건 있습니다`);
+  if (mmsCount > 0 && device?.connected && !mmsSupported) blockers.push('폰 앱이 옛 버전이라 장문을 보낼 수 없습니다. 설정 → "폰 앱 다시 설치"를 눌러 주세요');
+
   const noName = usesNameVar(template) ? recipients.filter((r) => !r.name).length : 0;
-  const estimate = recipients.length * (Math.max(1, intervalSec) * 1000 + 1500);
+  const estimate = recipients.length * (Math.max(1, intervalSec) * 1000 + 1500) + mmsCount * MMS_EXTRA_MS;
 
   const send = async () => {
     if (!device) return;
-    const msg = `${recipients.length.toLocaleString()}명에게 문자를 보냅니다.\n간격 ${intervalSec}초 · 예상 ${fmtDuration(estimate)}\n\n계속할까요?`;
-    if (!window.confirm(msg)) return;
+    const lines = [`${recipients.length.toLocaleString()}명에게 문자를 보냅니다.`];
+    if (mmsCount > 0) lines.push(`단문 ${smsCount.toLocaleString()}건 · 장문(LMS) ${mmsCount.toLocaleString()}건`);
+    lines.push(`간격 ${intervalSec}초 · 예상 ${fmtDuration(estimate)}`);
+    if (mmsCount > 0) {
+      const warns = mmsStatus
+        ? blockingWarnings(evaluateMms(mmsStatus, { plannedMms: mmsCount, plannedTotal: planned.length, jobCarrierRejects: job?.carrierRejects }))
+        : ['· 장문 점검을 아직 마치지 못했습니다'];
+      if (warns.length) lines.push('', '⚠ 장문 점검에서 문제가 있습니다:', ...warns);
+    }
+    lines.push('', '계속할까요?');
+    if (!window.confirm(lines.join('\n'))) return;
     await call(
       bridge().startJob({
         serial: device.serial,
         intervalMs: Math.max(1, intervalSec) * 1000,
         subId,
-        items: recipients.map((r) => ({
-          number: r.number,
-          name: r.name,
-          text: renderTemplate(template, { name: r.name, number: formatNumber(r.number) }),
+        items: planned.map((p) => ({
+          number: p.number,
+          name: p.name,
+          text: p.text,
+          kind: p.kind,
+          ...(p.kind === 'mms' && p.subject ? { subject: p.subject } : {}),
         })),
       }),
     );
@@ -114,7 +151,27 @@ export function SendPanel({ job, device, recipients, template, subId, onNotice }
         </button>
       </div>
       {blockers.length > 0 && !active && <div className="muted small">{blockers[0]}</div>}
+      {mmsCount > 0 && (
+        <div className="muted small">
+          단문 {smsCount.toLocaleString()}건 · <b>장문(LMS) {mmsCount.toLocaleString()}건</b>
+          {smsCount > 0 && ' · 이름 길이에 따라 90바이트를 넘는 사람만 장문으로 갑니다'}
+        </div>
+      )}
       {noName > 0 && <div className="callout warn small">이름이 없는 {noName}명은 {'{이름}'} 자리가 빈칸으로 들어갑니다.</div>}
+      {mmsCount > 0 && (
+        <MmsCheckPanel
+          device={device}
+          subId={subId}
+          subject={subject}
+          plannedMms={mmsCount}
+          plannedTotal={planned.length}
+          carrierRejects={job?.carrierRejects ?? 0}
+          jobActive={active}
+          status={mmsStatus}
+          onStatus={setMmsStatus}
+          onNotice={onNotice}
+        />
+      )}
       <div className="muted small">
         개인 회선은 통신사가 하루 발송량을 제한하거나 스팸으로 막을 수 있습니다. 간격을 3~10초로 두고, 하루 수백 건 이상은 나눠 보내세요.
       </div>
@@ -190,9 +247,19 @@ export function SendPanel({ job, device, recipients, template, subId, onNotice }
                     <td className="mono">{formatNumber(i.number)}</td>
                     <td>
                       <span className={`st st-${i.status}`}>{ITEM_LABEL[i.status]}</span>
-                      {i.parts && i.parts > 1 ? <span className="muted small"> ({i.parts}통)</span> : null}
+                      {i.kind === 'mms' ? (
+                        <span className="kind-tag" title={mmsDetail(i)}>
+                          장문
+                        </span>
+                      ) : i.parts && i.parts > 1 ? (
+                        <span className="muted small"> ({i.parts}통)</span>
+                      ) : null}
                     </td>
-                    <td className="small">{i.error}</td>
+                    <td className="small">
+                      {i.error}
+                      {i.kind === 'mms' && i.status === 'sent' && i.mms && !i.mms.carrier && <span className="muted"> 통신사 응답 없음</span>}
+                      {i.kind === 'mms' && i.status === 'sent' && i.mms?.recorded === false && <span className="muted"> 보낸 문자함 기록 없음</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -203,4 +270,14 @@ export function SendPanel({ job, device, recipients, template, subId, onNotice }
       )}
     </section>
   );
+}
+
+/** 장문 결과 상세 (표의 "장문" 표시에 마우스를 올리면 보인다) */
+function mmsDetail(i: ItemView): string {
+  const m = i.mms;
+  if (!m) return '장문(LMS)';
+  const parts = ['장문(LMS)', describeCarrierStatus(m.carrier)];
+  if (m.http) parts.push(`HTTP ${m.http}`);
+  if (m.recorded !== undefined) parts.push(m.recorded ? '보낸 문자함에 남음' : '보낸 문자함 기록 없음');
+  return parts.join(' · ');
 }

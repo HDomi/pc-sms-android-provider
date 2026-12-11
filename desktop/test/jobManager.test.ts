@@ -94,7 +94,7 @@ describe('JobManager', () => {
     const id = jm.start({ serial: 'S', items, intervalMs: 3000 });
     jm.handleMessage('S', { type: 'item.status', jobId: id, itemId: '1', status: 'sent' });
     const csv = jm.toCsv();
-    expect(csv.startsWith('﻿순번,이름,번호,결과')).toBe(true);
-    expect(csv).toContain('1,가,010-1111-2222,성공');
+    expect(csv.startsWith('﻿순번,이름,번호,종류,결과')).toBe(true);
+    expect(csv).toContain('1,가,010-1111-2222,단문,성공');
   });
 });
