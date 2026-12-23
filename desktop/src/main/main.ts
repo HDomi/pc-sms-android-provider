@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { AppController } from './AppController';
@@ -8,6 +8,9 @@ import { DEFAULT_BRIDGE_PORT } from '../shared/protocol';
 import type { AppState, IpcResult, StartJobRequest } from '../shared/state';
 import { DRIVER_URLS, type FixAction } from '../shared/troubleshoot';
 import pkg from '../../package.json';
+import { AiSettings } from './ai/AiSettings';
+import { GEMINI_MODEL, checkGeminiKey } from './ai/Gemini';
+import { sanitizeThreads, summarizeInbox } from './ai/summarizeInbox';
 
 const SMOKE = process.argv.includes('--smoke');
 const BRIDGE_PORT = Number(process.env.SMS_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
@@ -21,6 +24,7 @@ const ADB_ENV: Record<string, string> =
 let win: BrowserWindow | null = null;
 let controller: AppController | null = null;
 let updater: Updater | null = null;
+let aiSettings: AiSettings | null = null;
 /** 종료 정리를 시작함 (before-quit 에서 다시 하지 않게) */
 let quitting = false;
 
@@ -77,7 +81,7 @@ function createWindow(): BrowserWindow {
   return w;
 }
 
-function registerIpc(c: AppController, u: Updater): void {
+function registerIpc(c: AppController, u: Updater, ai: AiSettings): void {
   ipcMain.handle('state:get', () => fullState());
   ipcMain.handle('update:check', () => wrap(() => u.check()));
   ipcMain.handle('update:install', () =>
@@ -126,6 +130,28 @@ function registerIpc(c: AppController, u: Updater): void {
     wrap(() => c.queryHistory(String(serial), Array.isArray(numbers) ? numbers.map(String) : [], Number(sinceMs) || 0)),
   );
   ipcMain.handle('history:open', (_e, serial: string, number: string) => wrap(() => c.openConversation(String(serial), String(number))));
+  ipcMain.handle('inbox:query', (_e, serial: string, sinceMs: number, scope: unknown) =>
+    wrap(() => c.queryInbox(String(serial), Number(sinceMs) || 0, scope === 'read' || scope === 'all' ? scope : 'unread')),
+  );
+  ipcMain.handle('inbox:summarize', (_e, threads: unknown, showInfo: unknown) =>
+    wrap(async () => {
+      const list = sanitizeThreads(threads);
+      if (list.length === 0) return {};
+      const t0 = Date.now();
+      let calls = 0;
+      try {
+        const r = await summarizeInbox(list, typeof showInfo === 'string' ? showInfo : '', ai.apiKey(), { onCall: (n) => (calls += n) });
+        c.log.add(null, 'info', `AI 정리 · ${list.length}명 → ${Object.keys(r).length}명 정리됨 · 모델 ${GEMINI_MODEL} · 요청 ${calls}번 · ${Date.now() - t0}ms`);
+        return r;
+      } catch (e) {
+        c.log.add(null, 'warn', `AI 정리 실패 · ${list.length}명 · ${Date.now() - t0}ms · ${(e as Error).message}`);
+        throw e;
+      }
+    }),
+  );
+  ipcMain.handle('ai:get', () => wrap(() => ai.view()));
+  ipcMain.handle('ai:set', (_e, change: { apiKey?: unknown }) => wrap(() => ai.set(typeof change?.apiKey === 'string' ? { apiKey: change.apiKey } : {})));
+  ipcMain.handle('ai:check', () => wrap(() => checkGeminiKey(ai.apiKey())));
   ipcMain.handle('job:start', (_e, req: StartJobRequest) => wrap(() => c.startJob(req)));
   ipcMain.handle('job:pause', () => wrap(() => c.jobs.pause()));
   ipcMain.handle('job:resume', () => wrap(() => c.jobs.resume()));
@@ -193,7 +219,12 @@ async function main(): Promise<void> {
     showItemInFolder: (p) => shell.showItemInFolder(p),
     quit: () => app.quit(),
   });
-  registerIpc(controller, updater);
+  aiSettings = new AiSettings(path.join(app.getPath('userData'), 'ai-settings.json'), {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (t) => safeStorage.encryptString(t),
+    decrypt: (b) => safeStorage.decryptString(b),
+  });
+  registerIpc(controller, updater, aiSettings);
 
   // 상태 변경을 화면으로 (작업이 클 때 너무 자주 보내지 않도록 120ms 로 묶음)
   let pending: NodeJS.Timeout | null = null;

@@ -87,7 +87,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 button.danger { color: var(--bad); border-color: var(--bad-line); }
 button.link { border: none; background: none; color: var(--accent); padding: 2px 4px; }
-textarea, input[type='number'], input[type='text'] {
+textarea, input[type='number'], input[type='text'], input[type='password'] {
   font: inherit;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -360,3 +360,49 @@ th, td { padding: 6px 10px; border-bottom: 1px solid var(--line-soft); }
 .lvl-error > span:last-child { color: var(--bad); }
 .mms-test { display: flex; gap: 6px; }
 .mms-test input { flex: 1; min-width: 0; }
+
+/* ---- 받은 문자 정리 ---- */
+.modal-inbox { width: min(980px, 94vw); height: 86vh; }
+.inbox-body { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; }
+.inbox-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.inbox-toolbar label { display: inline-flex; align-items: center; gap: 6px; }
+.inbox-at { margin-left: auto; }
+.inbox-showinfo { display: flex; flex-direction: column; gap: 4px; }
+.inbox-showinfo textarea, .inbox-reply textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--input-bg); color: var(--text); resize: vertical; }
+.inbox-summary-bar { display: flex; align-items: center; gap: 10px; }
+.inbox-summary-bar .link-btn { margin-left: auto; }
+.inbox-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; }
+.inbox-list > li { border-bottom: 1px solid var(--line-soft); }
+.inbox-list > li:last-child { border-bottom: none; }
+.inbox-section.sec-other .inbox-lines { opacity: 0.6; }
+.inbox-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; font-size: 13px; cursor: pointer; }
+.inbox-row > * { line-height: 20px; }
+.inbox-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.inbox-section { display: flex; flex-direction: column; gap: 4px; }
+.inbox-section-head { font-weight: 600; padding: 2px 2px 0; }
+.inbox-section.sec-booking .inbox-list { border-color: var(--accent-line); }
+.inbox-unread { flex: none; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; }
+.inbox-unread.on { background: var(--accent); }
+.inbox-who { flex: none; display: flex; align-items: baseline; gap: 6px; min-width: 190px; }
+.inbox-name { font-weight: 600; }
+.inbox-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.inbox-lines .inbox-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-lines.type-booking .inbox-line { font-weight: 600; }
+.inbox-lines .inbox-line.note { font-weight: 400; color: var(--muted); font-size: 12px; }
+.inbox-list > li.open { background: var(--hover); }
+.inbox-detail { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 10px 25px; }
+.inbox-msgs .unread { font-weight: 600; }
+.inbox-row:hover { background: var(--hover-overlay); }
+.inbox-num { flex: none; border: none; background: none; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; }
+.inbox-num:hover { text-decoration: underline; }
+.inbox-time { flex: none; }
+.inbox-row .small-btn.on { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); }
+.inbox-done { flex: none; width: 16px; height: 16px; margin: 0 2px 0 4px; cursor: pointer; }
+.inbox-reply { display: flex; flex-direction: column; gap: 6px; }
+.inbox-msgs { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-left: 3px solid var(--line-strong); white-space: pre-wrap; }
+.inbox-reply-template { display: flex; align-items: center; gap: 8px; }
+.inbox-reply-foot { display: flex; align-items: center; gap: 10px; }
+.inbox-reply-foot .primary { margin-left: auto; }
+.inbox-foot { margin-top: auto; padding-top: 6px; }
+.ai-form { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+.ai-form input { flex: 1; min-width: 0; }

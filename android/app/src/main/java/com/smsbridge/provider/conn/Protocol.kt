@@ -1,6 +1,7 @@
 package com.smsbridge.provider.conn
 
 import com.smsbridge.provider.sms.SmsHistory
+import com.smsbridge.provider.sms.SmsInbox
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -25,8 +26,8 @@ object Protocol {
     const val KIND_SMS = "sms"
     const val KIND_MMS = "mms"
 
-    /** hello.features: 이 폰 앱이 할 줄 아는 것. PC 는 이걸 보고 옛 폰 앱에 장문을 보내지 않는다 */
-    val FEATURES = listOf("mms")
+    /** hello.features: 이 폰 앱이 할 줄 아는 것. mms = 장문 발송 · 점검, inbox = 안 읽은 문자 조회 */
+    val FEATURES = listOf("mms", "inbox")
 
     data class DeviceInfo(
         val manufacturer: String,
@@ -57,6 +58,7 @@ object Protocol {
         data class Ping(val t: Long) : Command()
         data class HistoryQuery(val reqId: String, val numbers: List<String>, val sinceMs: Long, val perNumber: Int) : Command()
         data class MmsCheck(val reqId: String, val subId: Int?, val test: MmsTest?) : Command()
+        data class InboxQuery(val reqId: String, val sinceMs: Long, val limit: Int, val read: String) : Command()
         data class Error(val code: String, val message: String) : Command()
         data class Unknown(val type: String) : Command()
     }
@@ -106,6 +108,12 @@ object Protocol {
                     test = t?.let { MmsTest(it.getString("number"), it.getString("text"), it.optString("subject").takeIf { s -> s.isNotBlank() }) },
                 )
             }
+            "inbox.query" -> Command.InboxQuery(
+                reqId = o.getString("reqId"),
+                sinceMs = o.optLong("sinceMs", 0L).coerceAtLeast(0L),
+                limit = o.optInt("limit", 200),
+                read = SmsInbox.scope(o.optString("read")),
+            )
             "error" -> Command.Error(o.optString("code"), o.optString("message"))
             else -> Command.Unknown(type)
         }
@@ -203,6 +211,18 @@ object Protocol {
             )
         }
         return JSONObject().put("type", "history.result").put("reqId", reqId).put("sources", sources).put("items", items).toString()
+    }
+
+    fun inboxResult(reqId: String, r: SmsInbox.Result): String {
+        val sources = JSONObject()
+        r.sources.forEach { (name, s) ->
+            sources.put(name, JSONObject().put("state", s.state).put("count", s.count).apply { if (s.detail != null) put("detail", s.detail) })
+        }
+        val items = JSONArray()
+        r.items.forEach { m ->
+            items.put(JSONObject().put("id", m.id).put("number", m.number).put("at", m.at).put("kind", m.kind).put("body", m.body).put("read", m.read).apply { if (m.name != null) put("name", m.name) })
+        }
+        return JSONObject().put("type", "inbox.result").put("reqId", reqId).put("read", r.read).put("contacts", r.contacts).put("sources", sources).put("items", items).toString()
     }
 
     fun pong(t: Long): String = JSONObject().put("type", "pong").put("t", t).toString()

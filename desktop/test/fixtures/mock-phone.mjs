@@ -43,6 +43,7 @@ ws.on('open', () =>
       { subId: 2, slot: 1, carrier: 'KT', displayName: 'SIM2' },
     ],
     permissions: { sendSms: true, readPhoneState: true, postNotifications: true, readSms: true },
+    features: ['inbox'],
     job: null,
   }),
 );
@@ -93,6 +94,28 @@ ws.on('message', (raw) => {
         reqId: m.reqId,
         sources: { sms: { state: 'ok', count: 2 }, mms: { state: 'ok', count: 2 }, rcs: { state: 'unavailable', count: 0, detail: 'no im provider' } },
         items,
+      });
+    }
+    case 'inbox.query': {
+      // 안 읽음: 01011112222 가 예매 문의 두 통, 01077778888 이 문의 한 통. 읽음: 01055556666 한 통 (최신순)
+      const now = Date.now();
+      const scope = m.read === 'read' || m.read === 'all' ? m.read : 'unread';
+      const items = [
+        { id: 'sms:12', number: '01011112222', at: now - 1000, kind: 'sms', body: '2장이요', read: false, name: '정성운' },
+        { id: 'mms:5', number: '01077778888', at: now - 2000, kind: 'mms', body: '주차 되나요?', read: false },
+        { id: 'sms:11', number: '01011112222', at: now - 3000, kind: 'sms', body: '내일 7시 R석 가능할까요', read: false, name: '정성운' },
+        { id: 'sms:9', number: '01055556666', at: now - 4000, kind: 'sms', body: '확인했습니다', read: true },
+        { id: 'sms:3', number: '01011112222', at: now - 40 * 86400000, kind: 'sms', body: '오래된 문자', read: false },
+      ]
+        .filter((x) => !m.sinceMs || x.at >= m.sinceMs)
+        .filter((x) => scope === 'all' || (scope === 'read' ? x.read : !x.read));
+      return send({
+        type: 'inbox.result',
+        reqId: m.reqId,
+        read: scope,
+        contacts: 'ok',
+        sources: { sms: { state: 'ok', count: 3 }, mms: { state: 'ok', count: 1 }, rcs: { state: 'error', count: 0, detail: 'no read column' } },
+        items: items.slice(0, m.limit ?? 200),
       });
     }
     case 'session.close':

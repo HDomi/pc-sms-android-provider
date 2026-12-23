@@ -91,8 +91,8 @@ export class Provisioner {
   private async grantPermissions(sdk: number): Promise<void> {
     const step: StepKey = 'permissions';
     this.report(step, 'running');
-    // READ_SMS: 문자 기록 확인(입금 완료 안내 전 확인)용. 읽기만 한다.
-    const perms = ['android.permission.SEND_SMS', 'android.permission.READ_PHONE_STATE', 'android.permission.READ_SMS'];
+    // READ_SMS: 문자 기록 확인 · 받은 문자 정리용. READ_CONTACTS: 받은 문자 정리에서 저장된 이름 표시용. 둘 다 읽기만 한다.
+    const perms = ['android.permission.SEND_SMS', 'android.permission.READ_PHONE_STATE', 'android.permission.READ_SMS', 'android.permission.READ_CONTACTS'];
     if (sdk >= 33) perms.push('android.permission.POST_NOTIFICATIONS');
     const failed: string[] = [];
     for (const p of perms) {

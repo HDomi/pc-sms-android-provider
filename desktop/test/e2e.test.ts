@@ -66,6 +66,7 @@ describe.skipIf(process.platform === 'win32')('e2e (fake adb + mock phone)', () 
     expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.SEND_SMS');
     expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.POST_NOTIFICATIONS'); // sdk 34
     expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.READ_SMS');
+    expect(log).toContain('shell pm grant com.smsbridge.provider android.permission.READ_CONTACTS');
     expect(log).toContain('shell settings put global sms_outgoing_check_max_count 100000');
     expect(log).toContain('shell dumpsys deviceidle whitelist +com.smsbridge.provider');
     expect(log).toContain(`reverse tcp:${PORT} tcp:${PORT}`);
@@ -127,6 +128,27 @@ describe.skipIf(process.platform === 'win32')('e2e (fake adb + mock phone)', () 
     expect(marks.get('01011112222')?.hit?.body).toBe('홍길동 입금 완료했습니다');
     expect(marks.get('01033334444')?.mark).toBe('talked');
     expect(marks.get('01055556666')?.mark).toBe('none');
+  });
+
+  it('안 읽은 문자: 기간 안의 받은 문자를 받아 번호별로 묶는다', async () => {
+    const { groupInbox } = await import('../src/shared/inbox');
+    const r = await c.queryInbox('FAKE001', Date.now() - 7 * 86400000);
+    expect(r.sources.rcs.state).toBe('error');
+    expect(r.items.map((i) => i.id)).toEqual(['sms:12', 'mms:5', 'sms:11']);
+    const threads = groupInbox(r.items, new Set(['mms:5']));
+    expect(threads.map((t) => t.number)).toEqual(['01011112222']);
+    expect(threads[0]).toMatchObject({ name: '정성운', unread: true });
+    expect(r.contacts).toBe('ok');
+    expect(threads[0].messages.map((m) => m.body)).toEqual(['내일 7시 R석 가능할까요', '2장이요']);
+  });
+
+  it('받은 문자 범위: 읽은 문자 · 모든 문자', async () => {
+    const since = Date.now() - 7 * 86400000;
+    const read = await c.queryInbox('FAKE001', since, 'read');
+    expect(read.read).toBe('read');
+    expect(read.items.map((i) => i.id)).toEqual(['sms:9']);
+    const all = await c.queryInbox('FAKE001', since, 'all');
+    expect(all.items.map((i) => `${i.id}:${i.read}`)).toEqual(['sms:12:false', 'mms:5:false', 'sms:11:false', 'sms:9:true']);
   });
 
   it('폰에서 대화 열기: 화면을 깨우고 SENDTO smsto:번호 를 연다', async () => {

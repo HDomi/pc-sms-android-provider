@@ -3,6 +3,8 @@ import type { AppState, DeviceView, UpdateView } from '../../shared/state';
 import { bridge } from '../api';
 import type { Notice } from '../App';
 import { BUILTIN_TEMPLATES, newTemplateId, type MessageTemplate } from '../templates';
+import { INQUIRY_VARS } from '../../shared/inbox';
+import type { AiSettingsView } from '../../main/ai/AiSettings';
 import { checkForUpdate, installUpdate } from './UpdateBadge';
 import { resetConnection } from './DevicePanel';
 
@@ -34,6 +36,7 @@ export function SettingsModal({ state, jobRunning, userTemplates, onUserTemplate
         </div>
         <div className="modal-body">
           <TemplateSection userTemplates={userTemplates} onUserTemplates={onUserTemplates} />
+          <AiSection onNotice={onNotice} />
           <UpdateSection u={state.update} jobRunning={jobRunning} onNotice={onNotice} />
           <PhoneAppSection state={state} jobRunning={jobRunning} onNotice={onNotice} />
           <InfoSection state={state} />
@@ -69,7 +72,11 @@ function TemplateSection({ userTemplates, onUserTemplates }: { userTemplates: Me
   return (
     <section className="settings-section">
       <h3>문자 템플릿</h3>
-      <p className="muted small">문자 내용의 "템플릿"에서 고르면 적용됩니다. 기본 템플릿은 수정 · 삭제할 수 없습니다. 이 PC에 저장되어 앱을 업데이트해도 남습니다.</p>
+      <p className="muted small">
+        문자 내용의 "템플릿"에서 고르면 적용됩니다. 기본 템플릿은 수정 · 삭제할 수 없습니다. 이 PC에 저장되어 앱을 업데이트해도 남습니다.
+        <br />
+        "받은 문자 정리"의 답장에서는 {INQUIRY_VARS.join(' ')} 가 AI 가 정리한 값으로 채워집니다. {'{예매내역}'} 은 회차마다 한 줄(예: 1/13(수) 19:30 VIP석 3매, R석 2매), 나머지는 첫 회차 기준이고 {'{이름}'} 은 폰에 저장된 이름입니다.
+      </p>
       <ul className="template-list">
         {[...BUILTIN_TEMPLATES, ...userTemplates].map((t) => (
           <li key={t.id} className={editing === t.id ? 'editing' : ''}>
@@ -97,7 +104,12 @@ function TemplateSection({ userTemplates, onUserTemplates }: { userTemplates: Me
       <div className="template-form">
         <div className="strong small">{editing ? '템플릿 수정' : '새 템플릿'}</div>
         <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="이름 (예: 배송 안내)" maxLength={40} />
-        <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="문자 내용. {이름} 은 받는 사람 이름으로 바뀝니다." rows={4} />
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          placeholder={'문자 내용. {이름} 은 받는 사람 이름으로 바뀝니다.\n답장용 예) {이름}님 예매 확인되었습니다.\n{예매내역}'}
+          rows={4}
+        />
         <div className="template-form-actions">
           {editing && <button onClick={reset}>취소</button>}
           <button className="primary" onClick={save} disabled={!canSave}>
@@ -105,6 +117,95 @@ function TemplateSection({ userTemplates, onUserTemplates }: { userTemplates: Me
           </button>
         </div>
       </div>
+    </section>
+  );
+}
+
+function AiSection({ onNotice }: { onNotice: (n: Notice) => void }) {
+  const [view, setView] = useState<AiSettingsView | null>(null);
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [checked, setChecked] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    void bridge()
+      .getAiSettings()
+      .then((r) => {
+        if (!r.ok) return;
+        setView(r.value);
+      });
+  }, []);
+
+  const save = async (change: { apiKey?: string }, okText: string) => {
+    setBusy(true);
+    const r = await bridge().setAiSettings(change);
+    setBusy(false);
+    if (!r.ok) return onNotice({ kind: 'error', text: r.error });
+    setView(r.value);
+    setKey('');
+    setChecked(null);
+    onNotice({ kind: 'info', text: okText });
+  };
+
+  const check = async () => {
+    setBusy(true);
+    const r = await bridge().checkAiKey();
+    setBusy(false);
+    if (!r.ok) return setChecked({ ok: false, text: r.error });
+    setChecked(
+      r.value.available
+        ? { ok: true, text: `키가 정상입니다. ${r.value.model} 을 쓸 수 있습니다.` }
+        : { ok: false, text: `키는 맞지만 이 키로는 ${r.value.model} 을 쓸 수 없습니다. AI Studio 에서 새 키를 만들어 보세요.` },
+    );
+  };
+
+  return (
+    <section className="settings-section">
+      <h3>AI 정리 (Google Gemini)</h3>
+      <p className="muted small">
+        "받은 문자 정리"에서 문자를 회차 · 등급 · 매수로 압축 정리할 때 씁니다.{' '}
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+          Google AI Studio
+        </a>{' '}
+        에서 무료 API 키를 만들어 붙여 넣으세요. 키는 이 PC에만 암호화해 저장합니다. 무료 키는 보낸 문자 내용이 Google 제품 개선에 쓰일 수 있습니다 (전화번호는 보내지 않음).
+      </p>
+      <div className="settings-row">
+        <div>
+          <div>API 키</div>
+          <div className="muted small">
+            {view?.hasKey ? `저장됨 (…${view.keyHint})${view.encrypted ? '' : ' · 이 PC는 암호화를 못 써서 그대로 저장됨'}` : '없음'}
+          </div>
+        </div>
+        <div className="settings-actions">
+          {view?.hasKey && (
+            <>
+              <button onClick={() => void check()} disabled={busy}>
+                키 확인
+              </button>
+              <button className="danger" onClick={() => window.confirm('저장한 API 키를 지울까요?') && void save({ apiKey: '' }, 'API 키를 지웠습니다')} disabled={busy}>
+                지우기
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      {checked && <div className={`callout small ${checked.ok ? 'ok' : 'error'}`}>{checked.text}</div>}
+      <div className="ai-form">
+        <input
+          type="password"
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          placeholder={view?.hasKey ? '새 키로 바꾸려면 붙여 넣기' : 'AIza… 로 시작하는 키 붙여 넣기'}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button className="primary" disabled={!key.trim() || busy} onClick={() => void save({ apiKey: key }, 'API 키를 저장했습니다')}>
+          저장
+        </button>
+      </div>
+      <p className="muted small">
+        모델: <b className="mono">{view?.model ?? 'gemini-3.1-flash-lite'}</b> (고정). 가장 싼 Flash-Lite 로, 정리 한 번에 1초 안팎이 걸립니다. 서버가 붐비면 같은 모델로 한 번 더 시도합니다.
+      </p>
     </section>
   );
 }

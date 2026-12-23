@@ -62,7 +62,7 @@ export interface HelloMsg {
   device: DeviceInfo;
   sims: SimInfo[];
   permissions: PhonePermissions;
-  /** 폰 앱이 할 줄 아는 것. 'mms' = 장문(LMS) 발송 · 점검. 없으면 옛 폰 앱 */
+  /** 폰 앱이 할 줄 아는 것. 'mms' = 장문(LMS) 발송 · 점검, 'inbox' = 안 읽은 문자 조회. 없으면 옛 폰 앱 */
   features?: string[];
   job?: PhoneJobSnapshot | null;
 }
@@ -131,6 +131,34 @@ export interface MmsStatusMsg {
   test?: MmsSendResult;
 }
 
+// ---- 받은 문자 조회 (PROTOCOL.md 7절) ----
+/** 조회 범위: 안 읽은 문자 · 읽은 문자 · 모든 문자 */
+export type InboxScope = 'unread' | 'read' | 'all';
+export interface InboxMessage {
+  /** 저장소:번호 (sms:123 · mms:45 · rcs:6). 폰 안에서만 겹치지 않는다 */
+  id: string;
+  /** 보낸 사람 (PC 와 같은 정규화: 01012345678) */
+  number: string;
+  at: number;
+  kind: HistorySourceKey;
+  body: string;
+  /** 폰에서 읽음 표시가 된 문자. 옛 폰 앱은 보내지 않는다(= 안 읽음) */
+  read?: boolean;
+  /** 폰 연락처에 저장된 이름 (없으면 생략) */
+  name?: string;
+}
+export interface InboxResultMsg {
+  type: 'inbox.result';
+  reqId: string;
+  /** 폰이 실제로 쓴 범위. 없으면 범위를 모르는 옛 폰 앱(안 읽은 문자만) */
+  read?: InboxScope;
+  /** 연락처 이름 찾기: ok | no_permission | error. 없으면 이름을 모르는 옛 폰 앱 */
+  contacts?: 'ok' | 'no_permission' | 'error';
+  sources: Record<HistorySourceKey, HistorySource>;
+  /** 최신순 */
+  items: InboxMessage[];
+}
+
 export interface HistoryResultMsg {
   type: 'history.result';
   reqId: string;
@@ -166,12 +194,23 @@ export interface HistoryQueryMsg {
   perNumber?: number;
 }
 
+export interface InboxQueryMsg {
+  type: 'inbox.query';
+  reqId: string;
+  /** 이 시각(밀리초) 이후 받은 문자만. 0 이면 전체 */
+  sinceMs: number;
+  /** 최대 개수 (기본 200, 최대 500) */
+  limit?: number;
+  /** 범위 (기본 unread) */
+  read?: InboxScope;
+}
+
 // 양방향
 export type ErrorCode = 'bad_token' | 'bad_protocol' | 'job_busy' | 'job_unknown' | 'bad_request';
 export interface ErrorMsg { type: 'error'; code: ErrorCode | string; message: string; jobId?: string }
 
-export type PhoneToPc = HelloMsg | ItemStatusMsg | JobStateMsg | PongMsg | HistoryResultMsg | MmsStatusMsg | ErrorMsg;
-export type PcToPhone = WelcomeMsg | JobStartMsg | JobControlMsg | SessionCloseMsg | PingMsg | HistoryQueryMsg | MmsCheckMsg | ErrorMsg;
+export type PhoneToPc = HelloMsg | ItemStatusMsg | JobStateMsg | PongMsg | HistoryResultMsg | InboxResultMsg | MmsStatusMsg | ErrorMsg;
+export type PcToPhone = WelcomeMsg | JobStartMsg | JobControlMsg | SessionCloseMsg | PingMsg | HistoryQueryMsg | InboxQueryMsg | MmsCheckMsg | ErrorMsg;
 
 /** 폰이 보낸 error 코드를 사람이 읽는 말로 바꾼다. */
 export function describeSendError(code?: string): string {

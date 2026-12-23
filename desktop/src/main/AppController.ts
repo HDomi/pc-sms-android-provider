@@ -23,7 +23,7 @@ import { DeviceWatcher, type AdbDevice } from './adb/DeviceWatcher';
 import { Provisioner, type ApkInfo } from './adb/Provisioner';
 import { WsServer } from './bridge/WsServer';
 import { JobManager } from './job/JobManager';
-import type { HelloMsg, HistoryResultMsg, MmsStatusMsg, PhoneToPc } from '../shared/protocol';
+import type { HelloMsg, HistoryResultMsg, InboxResultMsg, InboxScope, MmsStatusMsg, PhoneToPc } from '../shared/protocol';
 import { normalizeNumber } from '../shared/phone';
 import { PER_NUMBER } from '../shared/history';
 import { STEP_LABELS, STEP_ORDER, type AppState, type DiagLogs, type DeviceView, type StartJobRequest, type StepKey, type StepStatus } from '../shared/state';
@@ -34,6 +34,10 @@ const SHUTDOWN_CLEANUP_MS = 4_000;
 /** 문자 기록 조회 응답을 기다리는 시간. 기록이 아주 많은 폰도 이 안에 끝난다 */
 const HISTORY_TIMEOUT_MS = 60_000;
 const MMS_CHECK_TIMEOUT_MS = 30_000;
+/** 안 읽은 문자 조회 응답을 기다리는 시간 */
+const INBOX_TIMEOUT_MS = 60_000;
+/** 안 읽은 문자를 한 번에 받아 올 최대 개수 */
+const INBOX_LIMIT = 300;
 /** 시험 발송: 폰이 결과를 2분까지 기다리고 보낸 문자함 확인에 몇 초 더 쓴다 */
 const MMS_TEST_TIMEOUT_MS = 180_000;
 const STATUS_TEXT: Record<StepStatus, string> = { pending: '대기', running: '진행 중', ok: '완료', warn: '경고', error: '실패' };
@@ -125,6 +129,8 @@ export class AppController extends EventEmitter {
   private historyWaits = new Map<string, { serial: string; resolve: (r: HistoryResultMsg) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   /** 장문 점검 요청 id → 응답 대기 */
   private mmsWaits = new Map<string, { serial: string; resolve: (r: MmsStatusMsg) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  /** 안 읽은 문자 조회 요청 id → 응답 대기 */
+  private inboxWaits = new Map<string, { serial: string; scope: InboxScope; resolve: (r: InboxResultMsg) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
 
   constructor(private opts: ControllerOptions) {
     super();
@@ -141,6 +147,7 @@ export class AppController extends EventEmitter {
     this.ws.on('message', (serial: string, msg: PhoneToPc) => {
       if (msg.type === 'history.result') this.onHistoryResult(serial, msg);
       else if (msg.type === 'mms.status') this.onMmsStatus(serial, msg);
+      else if (msg.type === 'inbox.result') this.onInboxResult(serial, msg);
       else this.jobs.handleMessage(serial, msg);
     });
     this.ws.on('close', (serial: string) => this.onSessionClose(serial));
@@ -256,7 +263,7 @@ export class AppController extends EventEmitter {
   private async doShutdown(): Promise<void> {
     this.stopping = true;
     if (this.otherCheckTimer) clearInterval(this.otherCheckTimer);
-    for (const serial of new Set([...this.historyWaits.values(), ...this.mmsWaits.values()].map((w) => w.serial))) this.failHistoryWaits(serial);
+    for (const serial of new Set([...this.historyWaits.values(), ...this.mmsWaits.values(), ...this.inboxWaits.values()].map((w) => w.serial))) this.failHistoryWaits(serial);
     try {
       this.watcher.stop();
       for (const rec of this.devices.values()) this.clearTimers(rec);
@@ -408,6 +415,12 @@ export class AppController extends EventEmitter {
       this.mmsWaits.delete(id);
       w.reject(new Error('점검 중 폰 연결이 끊겼습니다'));
     }
+    for (const [id, w] of this.inboxWaits) {
+      if (w.serial !== serial) continue;
+      clearTimeout(w.timer);
+      this.inboxWaits.delete(id);
+      w.reject(new Error('안 읽은 문자를 읽는 중 폰 연결이 끊겼습니다'));
+    }
   }
 
   /**
@@ -461,6 +474,54 @@ export class AppController extends EventEmitter {
         (r ? ` · 시험 발송 ${r.ok ? '성공' : `실패(${r.error})`} 통신사=${r.carrier ?? '없음'} http=${r.http ?? '없음'} 보낸함=${r.recorded ?? '?'}` : ''),
     );
     w.resolve(msg);
+  }
+
+  /**
+   * 받은 문자 정리. 폰이 받은 문자(일반 · 장문 · 채팅+) 중 범위에 맞는 것을 최신순으로 돌려준다.
+   * 묶기 · AI 정리 · 숨김은 화면과 shared/inbox.ts 가 한다.
+   * @param sinceMs 이 시각 이후 받은 문자만. 0 이면 전체
+   * @param scope unread = 안 읽은 문자, read = 읽은 문자, all = 모두
+   */
+  queryInbox(serial: string, sinceMs: number, scope: InboxScope = 'unread'): Promise<InboxResultMsg> {
+    const rec = this.devices.get(serial);
+    if (!rec || !rec.view.connected || !this.ws.isConnected(serial)) return Promise.reject(new Error('폰이 연결돼 있지 않습니다'));
+    if (!rec.view.features?.includes('inbox')) {
+      return Promise.reject(new Error('폰 앱이 옛 버전이라 안 읽은 문자를 읽을 수 없습니다. 설정 → "폰 앱 다시 설치"를 눌러 주세요'));
+    }
+    if (rec.view.permissions?.readSms === false) {
+      return Promise.reject(new Error('폰 앱에 문자 읽기 권한이 없습니다. 폰 칸의 "다시 연결"을 누르거나 폰에 뜬 권한 창에서 허용해 주세요'));
+    }
+    const reqId = randomBytes(8).toString('hex');
+    this.log.add(serial, 'info', `받은 문자 조회(${scope}) · ${sinceMs ? new Date(sinceMs).toLocaleDateString() + ' 이후' : '전체 기간'}`);
+    return new Promise<InboxResultMsg>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.inboxWaits.delete(reqId);
+        reject(new Error('폰이 60초 안에 답하지 않았습니다. 폰 앱이 옛 버전이면 설정 → "폰 앱 다시 설치"를 눌러 주세요'));
+      }, INBOX_TIMEOUT_MS);
+      this.inboxWaits.set(reqId, { serial, scope, resolve, reject, timer });
+      if (!this.ws.send(serial, { type: 'inbox.query', reqId, sinceMs: Math.max(0, sinceMs), limit: INBOX_LIMIT, read: scope })) {
+        clearTimeout(timer);
+        this.inboxWaits.delete(reqId);
+        reject(new Error('폰으로 요청을 보내지 못했습니다'));
+      }
+    });
+  }
+
+  private onInboxResult(serial: string, msg: InboxResultMsg): void {
+    const w = this.inboxWaits.get(msg.reqId);
+    if (!w || w.serial !== serial) return;
+    clearTimeout(w.timer);
+    this.inboxWaits.delete(msg.reqId);
+    const src = Object.entries(msg.sources ?? {})
+      .map(([k, v]) => `${k}=${v.state}(${v.count})${v.detail ? ` ${v.detail}` : ''}`)
+      .join(' · ');
+    this.log.add(serial, 'info', `받은 문자(${msg.read ?? '범위 모름'}) ${msg.items?.length ?? 0}건 · ${src}`);
+    // 범위를 모르는 옛 폰 앱은 안 읽은 문자만 준다. 다른 범위를 물었는데 그대로 보여 주면 틀린 목록이 된다
+    if (w.scope !== 'unread' && msg.read !== w.scope) {
+      w.reject(new Error('폰 앱이 옛 버전이라 읽은 문자 · 모든 문자를 고를 수 없습니다. 설정 → "폰 앱 다시 설치"를 눌러 주세요'));
+      return;
+    }
+    w.resolve({ ...msg, items: Array.isArray(msg.items) ? msg.items : [] });
   }
 
   /** 폰의 기본 문자 앱에서 그 번호와의 대화를 연다 (화면을 깨운 뒤 SENDTO smsto:번호) */

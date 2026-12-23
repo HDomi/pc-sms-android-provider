@@ -42,12 +42,13 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 | `job.state` | `jobId`, `state`, `sent`, `failed`, `total` | 작업 상태가 바뀔 때 (시작 · 일시정지 · 재개 · 취소 · 완료) |
 | `pong` | `t` | `ping` 응답 |
 | `history.result` | `reqId`, `sources`, `items` | `history.query` 응답 (5절) |
+| `inbox.result` | `reqId`, `sources`, `items` | `inbox.query` 응답 (7절) |
 | `mms.status` | `reqId`, 점검 값들, `last?`, `test?` | `mms.check` 응답 (6절) |
 
 - `device`: `{ manufacturer, model, androidVersion, sdkInt, appVersionCode, appVersionName }`
 - `sims`: `[{ subId, slot, carrier, displayName }]` (READ_PHONE_STATE 가 없으면 빈 배열)
 - `permissions`: `{ sendSms, readPhoneState, postNotifications, readSms? }` (boolean. `readSms` 가 없으면 문자 기록 조회를 모르는 옛 폰 앱)
-- `features`: 폰 앱이 할 줄 아는 것. `mms` = 장문(LMS) 발송 · 점검. 없으면 옛 폰 앱이라 PC 는 장문을 보내지 않는다
+- `features`: 폰 앱이 할 줄 아는 것. `mms` = 장문(LMS) 발송 · 점검, `inbox` = 받은 문자 조회(7절). 없으면 옛 폰 앱이라 PC 는 장문을 보내지 않고 안 읽은 문자를 묻지 않는다
 - `job`: `{ jobId, state, intervalMs, items: [{ id, number, status, error?, kind? }] }`
 - `status`: `queued` | `sending` | `sent` | `failed` | `cancelled`
 - `state`: `running` | `paused` | `cancelled` | `done`
@@ -66,6 +67,7 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 | `session.close` | – | PC 앱 종료. 폰 서비스가 스스로 멈춤 |
 | `ping` | `t` | 10초마다. 30초 동안 아무 메시지가 없으면 양쪽 모두 끊긴 것으로 본다 |
 | `history.query` | `reqId`, `numbers`, `sinceMs`, `perNumber?` | 번호별 문자 기록 조회 (5절) |
+| `inbox.query` | `reqId`, `sinceMs`, `limit?`, `read?` | 받은 문자 조회 · 범위 안 읽은 · 읽은 · 모든 (7절) |
 | `mms.check` | `reqId`, `subId?`, `test?: { number, text, subject? }` | 장문 점검. `test` 가 있으면 시험 발송 한 통 (6절) |
 
 ### 양방향
@@ -121,3 +123,23 @@ PC 서버는 `127.0.0.1` 에만 열린다. 같은 망의 다른 기기는 접속
 - 장문은 모바일 데이터망으로 나간다. 모바일 데이터가 꺼져 있으면 와이파이가 있어도 실패할 수 있어 PC 화면이 빨간 경고를 띄운다.
 - 시험 발송(`test`)은 발송 큐 밖에서 한 통 보낸다. 작업이 도는 중이면 폰은 보내지 않고 `test.error = job_running` 으로 답한다. PC 는 3분까지 기다린다.
 - 옛 폰 앱(`features` 에 `mms` 없음)에는 PC 가 장문 작업 · 점검을 보내지 않고 "폰 앱 다시 설치"를 안내한다.
+
+## 7. 받은 문자 조회 (`inbox.query` → `inbox.result`)
+
+PC 의 "받은 문자 정리"가 쓴다. 폰은 받은 문자 중 범위에 맞는 것을 모아 돌려주고, 번호별 묶기 · AI(Gemini) 정리 · 처리 완료(숨김)는 PC 가 한다.
+
+- `inbox.query`: `sinceMs` 이후(밀리초, 0 이면 전체) 받은 문자만. `limit`(기본 200, 최대 500)개까지 최신순.
+  `read`: `unread`(기본, 안 읽은 문자) | `read`(읽은 문자) | `all`(모두). 모르는 값은 `unread`.
+- `inbox.result`:
+  - `read`: 폰이 실제로 쓴 범위. 없으면 범위를 모르는 옛 폰 앱(안 읽은 문자만 줌) → PC 는 다른 범위를 물었으면 실패로 본다
+  - `sources`: 5절과 같은 `{ sms, mms, rcs }` 각각 `{ state, count, detail? }`. `count` 는 범위에 맞아 읽어 온 문자 수
+  - `contacts`: 연락처 이름 찾기 결과 `ok` | `no_permission`(READ_CONTACTS 없음) | `error`
+  - `items`: `[{ id, number, at, kind, body, read, name? }]` 최신순. `read` 는 폰에서 읽음 표시가 된 문자, `name` 은 폰 연락처에 저장된 이름
+    - `id`: `sms:<_id>` · `mms:<_id>` · `rcs:<_id>`. 폰 안에서만 겹치지 않는다. PC 는 처리 완료한 id 를 기억해 목록에서 뺀다
+    - `number`: 보낸 사람. 5절과 같은 규칙으로 정규화(`01012345678`)
+    - `body`: 1,000자까지. 장문에 글이 없으면 `(사진 · 첨부 문자)`
+- "읽지 않음"은 문자 저장소의 `read = 0` 이다 (일반 `type = 1`, 장문 `msg_box = 1`, 채팅+ 는 방향 · 읽음 칸을 이름으로 찾고, 읽음 칸이 없으면 `all` 일 때만 읽고 아니면 `state=error`).
+  폰 문자 앱에서 그 대화를 열면 읽음이 된다. 폰 앱은 기본 문자 앱이 아니라서 읽음 표시를 바꾸지 않는다.
+- 조회는 발송 큐와 다른 스레드에서 돈다. 옛 폰 앱(`features` 에 `inbox` 없음)에는 PC 가 묻지 않는다.
+- 이름은 `READ_CONTACTS`(PC 가 adb 로 허용)로 읽기만 한다. 이름도 AI 에는 보내지 않는다.
+- AI 정리는 PC 에서만 한다. PC 는 전화번호를 Gemini 에 보내지 않고 `#1` · `#2` 로 바꾸며, 본문 속 전화번호 · 긴 숫자도 가린다.

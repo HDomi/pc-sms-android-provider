@@ -20,6 +20,7 @@ import com.smsbridge.provider.sim.SimSelector
 import com.smsbridge.provider.sms.MmsSender
 import com.smsbridge.provider.sms.SmsQueue
 import com.smsbridge.provider.sms.SmsHistory
+import com.smsbridge.provider.sms.SmsInbox
 import com.smsbridge.provider.sms.SmsSender
 import com.smsbridge.provider.ui.StatusActivity
 import kotlinx.coroutines.CoroutineScope
@@ -179,6 +180,12 @@ class BridgeService : Service() {
                 scope.launch(Dispatchers.IO) {
                     val r = SmsHistory(this@BridgeService).query(cmd.numbers, cmd.sinceMs, cmd.perNumber)
                     client.send(Protocol.historyResult(cmd.reqId, r))
+                }
+            }
+            is Protocol.Command.InboxQuery -> {
+                scope.launch(Dispatchers.IO) {
+                    val r = SmsInbox(this@BridgeService).query(cmd.sinceMs, cmd.limit, cmd.read)
+                    client.send(Protocol.inboxResult(cmd.reqId, r))
                 }
             }
             is Protocol.Command.MmsCheck -> {

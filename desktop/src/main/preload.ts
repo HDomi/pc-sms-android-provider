@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AppState, DiagLogs, IpcResult, StartJobRequest } from '../shared/state';
-import type { HistoryResultMsg, MmsStatusMsg } from '../shared/protocol';
+import type { HistoryResultMsg, InboxResultMsg, InboxScope, MmsStatusMsg } from '../shared/protocol';
+import type { InboxSummary, SummarizeThread } from '../shared/inbox';
+import type { AiSettingsView } from './ai/AiSettings';
 import type { Finding, FixAction } from '../shared/troubleshoot';
 
 // 화면(renderer)이 쓸 수 있는 기능은 이것뿐이다. Node · Electron 은 화면에 노출하지 않는다.
@@ -26,6 +28,17 @@ const api = {
     ipcRenderer.invoke('history:query', serial, numbers, sinceMs),
   /** 폰의 문자 앱에서 그 번호와의 대화를 연다 */
   openConversation: (serial: string, number: string): Promise<IpcResult> => ipcRenderer.invoke('history:open', serial, number),
+  /** 받은 문자 정리: 폰의 받은 문자 중 범위(안 읽은 · 읽은 · 모든)에 맞는 것. sinceMs 0 = 전체 기간 */
+  queryInbox: (serial: string, sinceMs: number, scope: InboxScope = 'unread'): Promise<IpcResult<InboxResultMsg>> =>
+    ipcRenderer.invoke('inbox:query', serial, sinceMs, scope),
+  /** 번호별 문자를 Gemini 로 정리 (번호 → 정리). 전화번호는 main 에서 가려서 보낸다 */
+  summarizeInbox: (threads: SummarizeThread[], showInfo: string): Promise<IpcResult<Record<string, InboxSummary>>> =>
+    ipcRenderer.invoke('inbox:summarize', threads, showInfo),
+  getAiSettings: (): Promise<IpcResult<AiSettingsView>> => ipcRenderer.invoke('ai:get'),
+  /** apiKey: '' = 지움, 생략 = 그대로 */
+  setAiSettings: (change: { apiKey?: string }): Promise<IpcResult<AiSettingsView>> => ipcRenderer.invoke('ai:set', change),
+  /** 키 확인: 이 키로 고정 모델을 쓸 수 있는가 */
+  checkAiKey: (): Promise<IpcResult<{ model: string; available: boolean }>> => ipcRenderer.invoke('ai:check'),
   /** 장문(LMS) 점검. test 를 주면 그 번호로 장문 한 통을 시험 발송하고 결과까지 받는다 */
   checkMms: (serial: string, subId?: number, test?: { number: string; text: string; subject?: string }): Promise<IpcResult<MmsStatusMsg>> =>
     ipcRenderer.invoke('mms:check', serial, subId, test),

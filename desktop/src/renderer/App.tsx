@@ -11,6 +11,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { TroubleshootModal } from './components/TroubleshootModal';
 import { SplitHandle } from './components/SplitHandle';
+import { InboxModal, useInbox } from './components/InboxModal';
 import { applyTheme, loadTheme, type Theme } from './theme';
 import { BUILTIN_TEMPLATES, loadUserTemplates, saveUserTemplates, type MessageTemplate } from './templates';
 
@@ -51,6 +52,9 @@ export function App() {
   const [troubleOpen, setTroubleOpen] = useState(false);
   const openTrouble = useCallback(() => setTroubleOpen(true), []);
   const closeTrouble = useCallback(() => setTroubleOpen(false), []);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const closeInbox = useCallback(() => setInboxOpen(false), []);
+  const inbox = useInbox();
   const [userTemplates, setUserTemplates] = useState<MessageTemplate[]>(loadUserTemplates);
   const changeUserTemplates = (list: MessageTemplate[]) => (setUserTemplates(list), saveUserTemplates(list));
 
@@ -114,6 +118,13 @@ export function App() {
             aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
           >
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+          </button>
+          <button
+            className="header-btn"
+            onClick={() => setInboxOpen(true)}
+            title="폰의 받은 문자(안 읽은 · 읽은 · 모든)를 AI 로 압축 정리하고 템플릿으로 답장합니다"
+          >
+            받은 문자 정리
           </button>
           <button
             className={`header-btn ${hasTrouble(state) ? 'trouble' : ''}`}
@@ -189,6 +200,18 @@ export function App() {
 
       {troubleOpen && (
         <TroubleshootModal state={state} onClose={closeTrouble} onNotice={setNotice} onShowLogs={() => (setTroubleOpen(false), setDiagSerial(state.devices[0]?.serial ?? null))} />
+      )}
+      {inboxOpen && (
+        <InboxModal
+          store={inbox}
+          device={selected}
+          subId={subId}
+          jobActive={!!state.job && ['starting', 'running', 'paused'].includes(state.job.state)}
+          templates={[...BUILTIN_TEMPLATES, ...userTemplates]}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onClose={closeInbox}
+          onNotice={setNotice}
+        />
       )}
       {settingsOpen && (
         <SettingsModal
