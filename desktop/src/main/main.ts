@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { AppController } from './AppController';
 import { Updater } from './Updater';
@@ -10,6 +11,8 @@ import { DRIVER_URLS, type FixAction } from '../shared/troubleshoot';
 import pkg from '../../package.json';
 import { AiSettings } from './ai/AiSettings';
 import { GEMINI_MODEL, checkGeminiKey } from './ai/Gemini';
+import { SeatStore, freePath, parseText, safeFileName } from './seat/SeatStore';
+import { parsePlan, type SeatPlan } from '../shared/seat/plan';
 import { sanitizeThreads, summarizeInbox } from './ai/summarizeInbox';
 
 const SMOKE = process.argv.includes('--smoke');
@@ -79,6 +82,75 @@ function createWindow(): BrowserWindow {
   if (devUrl) void w.loadURL(devUrl);
   else void w.loadFile(path.join(__dirname, '../renderer/index.html'));
   return w;
+}
+
+/** 고른 곳에 파일을 쓴다. 실패 이유는 사용자가 알 수 있는 말로 */
+async function writePicked(file: string, data: string | Buffer): Promise<void> {
+  try {
+    await fs.writeFile(file, data);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? '';
+    const why = ({ ENOENT: '폴더가 없습니다', EACCES: '이 위치에 저장할 권한이 없습니다', EPERM: '이 위치에 저장할 권한이 없거나 파일이 열려 있습니다', EBUSY: '파일이 다른 프로그램에서 열려 있습니다', ENOSPC: '디스크에 남은 공간이 없습니다', EROFS: '읽기 전용 위치입니다' } as Record<string, string>)[code];
+    throw new Error(`${path.basename(file)} 파일을 저장하지 못했습니다: ${why ?? (e as Error).message}`);
+  }
+}
+
+/** 좌석 이미지 탭: 작업 저장 · 작업 파일 · 보고용 이미지 */
+function registerSeatIpc(store: SeatStore): void {
+  ipcMain.handle('seat:load', () => wrap(() => store.load()));
+  ipcMain.handle('seat:save', (_e, plan: unknown) => wrap(() => store.save(plan)));
+  ipcMain.handle('seat:export', (_e, raw: unknown) =>
+    wrap(async () => {
+      const plan = parsePlan(raw);
+      if (!plan) throw new Error('좌석 작업의 형식이 올바르지 않습니다');
+      const r = await dialog.showSaveDialog(win!, {
+        title: '좌석 작업 파일 저장',
+        defaultPath: `좌석체크_작업_${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: '좌석 작업 파일', extensions: ['json'] }],
+      });
+      if (r.canceled || !r.filePath) return null;
+      await writePicked(r.filePath, JSON.stringify(plan));
+      return r.filePath;
+    }),
+  );
+  ipcMain.handle('seat:import', () =>
+    wrap(async (): Promise<SeatPlan | null> => {
+      const r = await dialog.showOpenDialog(win!, {
+        title: '좌석 작업 파일 열기',
+        properties: ['openFile'],
+        filters: [{ name: '좌석 작업 파일', extensions: ['json'] }],
+      });
+      if (r.canceled || !r.filePaths[0]) return null;
+      const plan = parseText(await fs.readFile(r.filePaths[0], 'utf8'));
+      if (!plan) throw new Error('좌석 작업 파일이 아닙니다');
+      return plan;
+    }),
+  );
+  // 한 장이면 저장 위치를, 여러 장이면 폴더를 한 번만 묻는다
+  ipcMain.handle('seat:saveImages', (_e, images: { name: string; data: Uint8Array }[]) =>
+    wrap(async () => {
+      if (!Array.isArray(images) || images.length === 0) throw new Error('저장할 이미지가 없습니다');
+      const list = images.map((x) => ({ name: safeFileName(String(x.name)), data: Buffer.from(x.data) }));
+      if (list.length === 1) {
+        const r = await dialog.showSaveDialog(win!, {
+          title: '보고용 이미지 저장',
+          defaultPath: `${list[0].name}.jpg`,
+          filters: [{ name: 'JPG 이미지', extensions: ['jpg'] }],
+        });
+        if (r.canceled || !r.filePath) return null;
+        await writePicked(r.filePath, list[0].data);
+        return r.filePath;
+      }
+      const r = await dialog.showOpenDialog(win!, {
+        title: `보고용 이미지 ${list.length}장을 저장할 폴더`,
+        buttonLabel: '여기에 저장',
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (r.canceled || !r.filePaths[0]) return null;
+      for (const x of list) await writePicked(freePath(r.filePaths[0], x.name, '.jpg'), x.data);
+      return r.filePaths[0];
+    }),
+  );
 }
 
 function registerIpc(c: AppController, u: Updater, ai: AiSettings): void {
@@ -225,6 +297,8 @@ async function main(): Promise<void> {
     decrypt: (b) => safeStorage.decryptString(b),
   });
   registerIpc(controller, updater, aiSettings);
+  // 스모크는 실제 작업 파일을 건드리지 않는다
+  registerSeatIpc(new SeatStore(path.join(SMOKE ? path.join(os.tmpdir(), `sms-bridge-smoke-${process.pid}`) : app.getPath('userData'), 'seat-plan.json')));
 
   // 상태 변경을 화면으로 (작업이 클 때 너무 자주 보내지 않도록 120ms 로 묶음)
   let pending: NodeJS.Timeout | null = null;
@@ -271,13 +345,27 @@ async function main(): Promise<void> {
         };
       })()`);
       console.log('SMOKE chips', JSON.stringify(chips));
+      // 좌석 이미지 탭: 열리고, 배치도가 그려지고, 문자 탭의 입력이 남아 있는가
+      const seat = await win.webContents.executeJavaScript(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tab = (n) => document.querySelectorAll('.app-tabs button')[n].click();
+        tab(1);
+        await wait(600);
+        const cv = document.querySelector('.seat-stage canvas');
+        const lit = cv ? cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data.some((v, i) => i % 4 === 0 && v === 0x66) : false;
+        const sessions = document.querySelectorAll('.seat-sessions button').length;
+        tab(0);
+        await wait(100);
+        return { lit, sessions, chips: document.querySelectorAll('.chip:not(.bad):not(.more)').length };
+      })()`);
+      console.log('SMOKE seat', JSON.stringify(seat));
       if (process.env.SMOKE_SHOT) {
         const img = await win.webContents.capturePage();
         await fs.writeFile(process.env.SMOKE_SHOT, img.toPNG());
       }
       const state = controller.getState();
       console.log('SMOKE', JSON.stringify({ probe, adb: state.adb, bridge: state.bridge, apk: state.apk, devices: state.devices.length }));
-      const ok = probe.bridge === 'object' && probe.panels >= 3 && state.bridge.listening && chips.ok.length === 4 && chips.bad.length === 1;
+      const ok = probe.bridge === 'object' && probe.panels >= 3 && state.bridge.listening && chips.ok.length === 4 && chips.bad.length === 1 && seat.lit && seat.sessions === 5 && seat.chips === 4;
       console.log(ok ? 'SMOKE OK' : 'SMOKE FAIL');
       await controller.shutdown();
       app.exit(ok ? 0 : 1);

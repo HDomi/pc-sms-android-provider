@@ -3,6 +3,8 @@ import type { AppState, DiagLogs, IpcResult, StartJobRequest } from '../shared/s
 import type { HistoryResultMsg, InboxResultMsg, InboxScope, MmsStatusMsg } from '../shared/protocol';
 import type { InboxSummary, SummarizeThread } from '../shared/inbox';
 import type { AiSettingsView } from './ai/AiSettings';
+import type { SeatPlan } from '../shared/seat/plan';
+import type { SeatLoadResult } from './seat/SeatStore';
 import type { Finding, FixAction } from '../shared/troubleshoot';
 
 // 화면(renderer)이 쓸 수 있는 기능은 이것뿐이다. Node · Electron 은 화면에 노출하지 않는다.
@@ -52,6 +54,14 @@ const api = {
   checkUpdate: (): Promise<IpcResult> => ipcRenderer.invoke('update:check'),
   installUpdate: (): Promise<IpcResult> => ipcRenderer.invoke('update:install'),
   openNumbersFile: (): Promise<IpcResult<{ name: string; text: string } | null>> => ipcRenderer.invoke('file:openNumbers'),
+  /** 좌석 이미지: 이 PC 에 저장된 작업 */
+  loadSeatPlan: (): Promise<IpcResult<SeatLoadResult>> => ipcRenderer.invoke('seat:load'),
+  saveSeatPlan: (plan: SeatPlan): Promise<IpcResult> => ipcRenderer.invoke('seat:save', plan),
+  /** 작업 파일로 내보내기 · 가져오기 (취소하면 null) */
+  exportSeatPlan: (plan: SeatPlan): Promise<IpcResult<string | null>> => ipcRenderer.invoke('seat:export', plan),
+  importSeatPlan: (): Promise<IpcResult<SeatPlan | null>> => ipcRenderer.invoke('seat:import'),
+  /** 보고용 JPG 저장. 저장한 파일(여러 장이면 폴더) 경로, 취소하면 null */
+  saveSeatImages: (images: { name: string; data: Uint8Array }[]): Promise<IpcResult<string | null>> => ipcRenderer.invoke('seat:saveImages', images),
 };
 
 export type BridgeApi = typeof api;

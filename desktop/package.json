@@ -111,6 +111,7 @@
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "react": "^19.3.1",
+    "react-colorful": "^5.9.0",
     "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",

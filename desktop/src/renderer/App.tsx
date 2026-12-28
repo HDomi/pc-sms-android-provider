@@ -12,6 +12,7 @@ import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { TroubleshootModal } from './components/TroubleshootModal';
 import { SplitHandle } from './components/SplitHandle';
 import { InboxModal, useInbox } from './components/InboxModal';
+import { SeatTab } from './seat/SeatTab';
 import { applyTheme, loadTheme, type Theme } from './theme';
 import { BUILTIN_TEMPLATES, loadUserTemplates, saveUserTemplates, type MessageTemplate } from './templates';
 
@@ -44,6 +45,7 @@ export function App() {
   const saveSendRatio = useCallback((r: number) => localStorage.setItem(SEND_RATIO_KEY, String(r)), []);
 
   useEffect(() => applyTheme(theme), [theme]);
+  const [tab, setTab] = useState<'sms' | 'seat'>('sms');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   // 진단 창: undefined = 닫힘, null = adb · PC 전체, 문자열 = 그 폰
@@ -94,18 +96,30 @@ export function App() {
     <div className="app">
       <header className="topbar">
         <h1>이호원의 시스템</h1>
-        <span className="sub">USB로 연결한 안드로이드 폰으로 문자 일괄 전송</span>
-        <div className="pills">
-          <button
-            className={`pill pill-btn ${state.adb.ok ? 'ok' : 'bad'}`}
-            title={`${state.adb.path}\n누르면 adb 진단 로그를 봅니다`}
-            onClick={() => setDiagSerial(null)}
-          >
-            adb{state.adb.ok ? '' : ' 없음'}
+        <nav className="app-tabs" aria-label="기능">
+          <button aria-current={tab === 'sms'} onClick={() => setTab('sms')} title="USB로 연결한 안드로이드 폰으로 문자 일괄 전송">
+            문자
+            {tab !== 'sms' && <JobBadge state={state} />}
           </button>
-          <span className={`pill ${state.apk.available ? 'ok' : 'warn'}`}>
-            폰 앱 {state.apk.available ? `v${state.apk.versionName ?? state.apk.versionCode ?? '?'}` : '미동봉'}
-          </span>
+          <button aria-current={tab === 'seat'} onClick={() => setTab('seat')} title="좌석 캡처에 체크해서 보고용 이미지로 저장">
+            좌석 이미지
+          </button>
+        </nav>
+        <div className="pills">
+          {tab === 'sms' && (
+            <>
+              <button
+                className={`pill pill-btn ${state.adb.ok ? 'ok' : 'bad'}`}
+                title={`${state.adb.path}\n누르면 adb 진단 로그를 봅니다`}
+                onClick={() => setDiagSerial(null)}
+              >
+                adb{state.adb.ok ? '' : ' 없음'}
+              </button>
+              <span className={`pill ${state.apk.available ? 'ok' : 'warn'}`}>
+                폰 앱 {state.apk.available ? `v${state.apk.versionName ?? state.apk.versionCode ?? '?'}` : '미동봉'}
+              </span>
+            </>
+          )}
           <UpdateBadge
             u={state.update}
             jobRunning={jobRunning}
@@ -119,20 +133,24 @@ export function App() {
           >
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
           </button>
-          <button
-            className="header-btn"
-            onClick={() => setInboxOpen(true)}
-            title="폰의 받은 문자(안 읽은 · 읽은 · 모든)를 AI 로 압축 정리하고 템플릿으로 답장합니다"
-          >
-            받은 문자 정리
-          </button>
-          <button
-            className={`header-btn ${hasTrouble(state) ? 'trouble' : ''}`}
-            onClick={openTrouble}
-            title="폰이 안 잡히거나 연결이 안 될 때 원인을 찾아 버튼 하나로 고칩니다"
-          >
-            {hasTrouble(state) ? '⚠ ' : ''}문제 해결
-          </button>
+          {tab === 'sms' && (
+            <>
+              <button
+                className="header-btn"
+                onClick={() => setInboxOpen(true)}
+                title="폰의 받은 문자(안 읽은 · 읽은 · 모든)를 AI 로 압축 정리하고 템플릿으로 답장합니다"
+              >
+                받은 문자 정리
+              </button>
+              <button
+                className={`header-btn ${hasTrouble(state) ? 'trouble' : ''}`}
+                onClick={openTrouble}
+                title="폰이 안 잡히거나 연결이 안 될 때 원인을 찾아 버튼 하나로 고칩니다"
+              >
+                {hasTrouble(state) ? '⚠ ' : ''}문제 해결
+              </button>
+            </>
+          )}
           <button className="header-btn" onClick={() => setSettingsOpen(true)} title="템플릿 편집 · 업데이트 확인 · 폰 앱 다시 설치">
             <GearIcon /> 설정
           </button>
@@ -145,7 +163,8 @@ export function App() {
         </div>
       )}
 
-      <main className="grid" style={{ '--send-w': `${(sendRatio * 100).toFixed(2)}%` } as React.CSSProperties}>
+      {/* 탭을 옮겨도 입력하던 내용이 남도록 두 화면 모두 띄워 두고 숨기기만 한다 */}
+      <main className="grid" hidden={tab !== 'sms'} style={{ '--send-w': `${(sendRatio * 100).toFixed(2)}%` } as React.CSSProperties}>
         <div className="col">
           <DevicePanel
             state={state}
@@ -195,6 +214,9 @@ export function App() {
           />
         </div>
       </main>
+      <main className="seat-main" hidden={tab !== 'seat'}>
+        <SeatTab active={tab === 'seat'} onNotice={setNotice} />
+      </main>
 
       {diagSerial !== undefined && <DiagnosticsModal state={state} serial={diagSerial} onClose={closeDiag} onNotice={setNotice} />}
 
@@ -225,6 +247,18 @@ export function App() {
         />
       )}
     </div>
+  );
+}
+
+/** 다른 탭을 보는 동안 문자 탭에 붙는 전송 상태 */
+function JobBadge({ state }: { state: AppState }) {
+  const job = state.job;
+  if (!job || !['starting', 'running', 'paused'].includes(job.state)) return null;
+  const { total, pending } = job.counts;
+  return (
+    <span className={`pill state-${job.state}`}>
+      {job.state === 'paused' ? '일시정지' : '보내는 중'} {total - pending}/{total}
+    </span>
   );
 }
 
