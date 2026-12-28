@@ -210,6 +210,7 @@ export function App() {
           templates={[...BUILTIN_TEMPLATES, ...userTemplates]}
           onOpenSettings={() => setSettingsOpen(true)}
           onClose={closeInbox}
+          covered={settingsOpen}
           onNotice={setNotice}
         />
       )}

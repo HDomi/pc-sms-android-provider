@@ -94,6 +94,8 @@ interface Props {
   templates: MessageTemplate[];
   onOpenSettings: () => void;
   onClose: () => void;
+  /** 위에 설정 창이 떠 있다. Esc 는 그 창만 닫는다 */
+  covered: boolean;
   onNotice: (n: Notice) => void;
 }
 
@@ -119,7 +121,7 @@ const SECTION_ORDER: Section[] = ['booking', 'inquiry', 'pending', 'other'];
  * 줄을 누르면 전체 문자가 펼쳐지고, 번호를 누르면 폰에서 그 대화가 열린다.
  * "답장"은 템플릿의 {예매내역} {회차} {날짜} {시간} {등급} {매수} 를 채워 바로 보낸다. 오른쪽 체크는 처리 완료(목록에서 숨김).
  */
-export function InboxModal({ store, device, subId, jobActive, templates, onOpenSettings, onClose, onNotice }: Props) {
+export function InboxModal({ store, device, subId, jobActive, templates, onOpenSettings, onClose, covered, onNotice }: Props) {
   const { result, setResult, summaries, setSummaries, hidden, hide, unhide, showInfo, setShowInfo, days, setDays, scope, setScope } = store;
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
@@ -130,10 +132,11 @@ export function InboxModal({ store, device, subId, jobActive, templates, onOpenS
   const [replyFor, setReplyFor] = useState<string | null>(null);
 
   useEffect(() => {
+    if (covered) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, covered]);
 
   useEffect(() => {
     void bridge()

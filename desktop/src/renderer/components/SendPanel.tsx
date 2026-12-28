@@ -43,6 +43,8 @@ const MMS_EXTRA_MS = 4000;
 
 export function SendPanel({ job, device, recipients, template, subject, subId, onNotice }: Props) {
   const [intervalSec, setIntervalSec] = useState(5);
+  /** 입력 중인 글자. 지우고 새로 쓰는 동안 1 로 되돌리면 7 이 17 이 된다 */
+  const [intervalDraft, setIntervalDraft] = useState<string | null>(null);
   const [mmsStatus, setMmsStatus] = useState<MmsStatusMsg | null>(null);
   const [filter, setFilter] = useState<'all' | 'failed' | 'pending'>('all');
   const active = !!job && ['starting', 'running', 'paused'].includes(job.state);
@@ -140,8 +142,13 @@ export function SendPanel({ job, device, recipients, template, subject, subId, o
             type="number"
             min={1}
             max={600}
-            value={intervalSec}
-            onChange={(e) => setIntervalSec(Math.max(1, Math.min(600, Number(e.target.value) || 1)))}
+            value={intervalDraft ?? intervalSec}
+            onChange={(e) => {
+              setIntervalDraft(e.target.value);
+              const v = Math.floor(Number(e.target.value));
+              if (v >= 1) setIntervalSec(Math.min(600, v));
+            }}
+            onBlur={() => setIntervalDraft(null)}
           />
           초
         </label>
