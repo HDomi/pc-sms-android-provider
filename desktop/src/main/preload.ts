@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { AppState, DiagLogs, IpcResult, StartJobRequest } from '../shared/state';
 import type { HistoryResultMsg, InboxResultMsg, InboxScope, MmsStatusMsg } from '../shared/protocol';
 import type { InboxSummary, SummarizeThread } from '../shared/inbox';
+import type { FillResult } from '../shared/fill';
 import type { AiSettingsView } from './ai/AiSettings';
 import type { SeatPlan } from '../shared/seat/plan';
 import type { SeatLoadResult } from './seat/SeatStore';
@@ -36,6 +37,8 @@ const api = {
   /** 번호별 문자를 Gemini 로 정리 (번호 → 정리). 전화번호는 main 에서 가려서 보낸다 */
   summarizeInbox: (threads: SummarizeThread[], showInfo: string): Promise<IpcResult<Record<string, InboxSummary>>> =>
     ipcRenderer.invoke('inbox:summarize', threads, showInfo),
+  /** 붙여 넣은 정보로 문자 내용의 값 자리를 AI 로 채운다. 전화번호는 main 에서 가려서 보낸다 */
+  fillMessage: (template: string, info: string): Promise<IpcResult<FillResult>> => ipcRenderer.invoke('ai:fill', template, info),
   getAiSettings: (): Promise<IpcResult<AiSettingsView>> => ipcRenderer.invoke('ai:get'),
   /** apiKey: '' = 지움, 생략 = 그대로 */
   setAiSettings: (change: { apiKey?: string }): Promise<IpcResult<AiSettingsView>> => ipcRenderer.invoke('ai:set', change),

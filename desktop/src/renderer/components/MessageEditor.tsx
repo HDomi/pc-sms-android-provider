@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Recipient } from '../../shared/phone';
 import { formatNumber } from '../../shared/phone';
 import { analyzeMessage, KR_LMS_BYTES, KR_SMS_BYTES, renderTemplate } from '../../shared/message';
 import { applyTemplate, type MessageTemplate } from '../templates';
 import type { Notice } from '../App';
+import { AiFillPanel } from './AiFillPanel';
 
 const MANAGE = '__manage__';
 
@@ -17,10 +18,14 @@ interface Props {
   subject: string;
   onSubject: (s: string) => void;
   onNotice: (n: Notice) => void;
+  /** AI 로 채우기에서 받는 사람을 바꿀 때 쓴다 */
+  recipients: Recipient[];
+  onRecipients: (r: Recipient[]) => void;
 }
 
-export function MessageEditor({ template, onTemplate, sample, templates, onManageTemplates, subject, onSubject, onNotice }: Props) {
+export function MessageEditor({ template, onTemplate, sample, templates, onManageTemplates, subject, onSubject, onNotice, recipients, onRecipients }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  const [fillOpen, setFillOpen] = useState(false);
   const preview = sample ? renderTemplate(template, { name: sample.name, number: formatNumber(sample.number) }) : template;
   const a = analyzeMessage(preview);
   const isMms = a.kind === 'mms';
@@ -86,8 +91,26 @@ export function MessageEditor({ template, onTemplate, sample, templates, onManag
           <button onClick={() => insert('{이름}')} title="받는 사람 이름으로 바뀝니다">
             {'{이름}'} 넣기
           </button>
+          <button
+            className={fillOpen ? 'active' : undefined}
+            onClick={() => setFillOpen((v) => !v)}
+            aria-expanded={fillOpen}
+            title="엑셀 한 줄 · 메모를 붙여 넣으면 AI 가 회차 · 등급 · 매수 같은 값 자리를 채웁니다"
+          >
+            AI로 채우기
+          </button>
         </span>
       </h2>
+      {fillOpen && (
+        <AiFillPanel
+          template={template}
+          onTemplate={onTemplate}
+          recipients={recipients}
+          onRecipients={onRecipients}
+          onClose={() => setFillOpen(false)}
+          onNotice={onNotice}
+        />
+      )}
       <textarea
         ref={ref}
         className="message"

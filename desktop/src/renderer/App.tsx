@@ -192,6 +192,8 @@ export function App() {
             subject={subject}
             onSubject={setSubject}
             onNotice={setNotice}
+            recipients={recipients}
+            onRecipients={(r) => (setRecipients(r), setInvalid([]))}
           />
         </div>
         <SplitHandle

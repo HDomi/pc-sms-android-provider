@@ -14,6 +14,7 @@ import { GEMINI_MODEL, checkGeminiKey } from './ai/Gemini';
 import { SeatStore, freePath, parseText, safeFileName } from './seat/SeatStore';
 import { parsePlan, type SeatPlan } from '../shared/seat/plan';
 import { sanitizeThreads, summarizeInbox } from './ai/summarizeInbox';
+import { fillMessage } from './ai/fillMessage';
 
 const SMOKE = process.argv.includes('--smoke');
 const BRIDGE_PORT = Number(process.env.SMS_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
@@ -217,6 +218,19 @@ function registerIpc(c: AppController, u: Updater, ai: AiSettings): void {
         return r;
       } catch (e) {
         c.log.add(null, 'warn', `AI 정리 실패 · ${list.length}명 · ${Date.now() - t0}ms · ${(e as Error).message}`);
+        throw e;
+      }
+    }),
+  );
+  ipcMain.handle('ai:fill', (_e, template: unknown, info: unknown) =>
+    wrap(async () => {
+      const t0 = Date.now();
+      try {
+        const { attempts, ...r } = await fillMessage(String(template ?? ''), String(info ?? ''), ai.apiKey());
+        c.log.add(null, 'info', `AI 채우기 · 모델 ${GEMINI_MODEL} · 요청 ${attempts}번 · ${Date.now() - t0}ms${r.missing.length ? ` · 못 채움: ${r.missing.join(', ')}` : ''}`);
+        return r;
+      } catch (e) {
+        c.log.add(null, 'warn', `AI 채우기 실패 · ${Date.now() - t0}ms · ${(e as Error).message}`);
         throw e;
       }
     }),

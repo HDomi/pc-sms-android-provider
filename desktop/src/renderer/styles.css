@@ -411,3 +411,17 @@ th, td { padding: 6px 10px; border-bottom: 1px solid var(--line-soft); }
 .inbox-foot { margin-top: auto; padding-top: 6px; }
 .ai-form { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
 .ai-form input { flex: 1; min-width: 0; }
+
+/* AI로 채우기 (문자 내용 칸) */
+.panel h2 .actions button.active { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); }
+.ai-fill { border: 1px solid var(--accent-line); background: var(--accent-bg); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ai-fill-head { display: flex; align-items: center; gap: 8px; }
+.ai-fill-head .muted { flex: 1; min-width: 0; }
+.ai-fill-info { width: 100%; box-sizing: border-box; resize: vertical; min-height: 56px; font-size: 12px; tab-size: 4; }
+.ai-fill-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-fill-result { display: flex; flex-direction: column; gap: 6px; }
+.ai-fill-result .callout { margin: 0; }
+.ai-fill-preview { max-width: none; white-space: normal; }
+.ai-fill-preview > div { white-space: pre-wrap; border-radius: 3px; }
+.ai-fill-preview > div.changed { background: var(--warn-soft-bg); box-shadow: -4px 0 0 var(--warn-soft-bg), 4px 0 0 var(--warn-soft-bg); }
+.ai-fill-check { display: flex; align-items: center; gap: 6px; font-size: 12px; flex-wrap: wrap; }
